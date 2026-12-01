@@ -138,7 +138,7 @@ LoadVideo ── VIDEO ──▶ AICG3D RelayVSR 分窗视频放大 ──▶ �
 | [aicg3d_h3easy/nodes.py](aicg3d_h3easy/nodes.py) | 段落输出增加 `persistent_view`；抽卡提示文案更新 |
 | [aicg3d_h3easy/relay_vsr.py](aicg3d_h3easy/relay_vsr.py) | 按倍数查找模型 / VAE；VAE 与模型不匹配时自动切换 |
 | [aicg3d_h3easy/final_upscale.py](aicg3d_h3easy/final_upscale.py) | 新 RelayVSR 独立节点；内存预算分窗；最小窗口 / 重叠默认值；原地搬移；纯放大不要求 H3；高清报告增加窗口预算 |
-| [aicg3d_h3easy/final_sequence_packed.py](aicg3d_h3easy/final_sequence_packed.py) | 成片数据不再携带外部 `sampler` / `sigmas`；「最终合成 · 高清成片」描述补齐整片分窗 |
+| [aicg3d_h3easy/final_sequence_packed.py](aicg3d_h3easy/final_sequence_packed.py) | 成片数据不再携带外部 `sampler` / `sigmas`；「最终合成 · 高清成片」显式接收并传递窗口预算 / 最大帧数 / 重叠帧 |
 | [web/aicg3d_prompt_split.js](web/aicg3d_prompt_split.js) | 一键回填；全局提示词过滤；提示信息回显 |
 | [web/minimax_h3_easy_ui_v4.js](web/minimax_h3_easy_ui_v4.js) | 抽卡此段 / 接续抽卡；预览持久化；台词标签修复；分窗参数迁移，并在二采 / 修复 / RelayVSR 开启时显示 |
 | [workflows/23.AICG3D-RelayVSR 视频放大独立工作流.json](workflows/23.AICG3D-RelayVSR%20视频放大独立工作流.json) | 新增独立 RelayVSR 放大工作流 |

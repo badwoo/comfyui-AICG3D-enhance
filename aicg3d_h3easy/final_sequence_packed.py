@@ -333,6 +333,9 @@ class MiniMaxH3EasyFinalSequenceUpscale(MiniMaxH3EasyFinalSequenceCombine):
         second_pass=True,
         refiner_lora="none",
         show_advanced_settings=False,
+        window_memory_mb=0,
+        max_window_frames=362,
+        window_overlap_frames=30,
         cache_only=False,
         cache_scope="",
         cache_chain_key="",
@@ -395,6 +398,9 @@ class MiniMaxH3EasyFinalSequenceUpscale(MiniMaxH3EasyFinalSequenceCombine):
             show_advanced_settings=False,
             filename_prefix=filename_prefix,
             second_pass=second_pass,
+            window_memory_mb=int(window_memory_mb),
+            max_window_frames=int(max_window_frames),
+            window_overlap_frames=int(window_overlap_frames),
             **kwargs,
         )
         video, saved_file, upscale_report = highres["result"][:3]
