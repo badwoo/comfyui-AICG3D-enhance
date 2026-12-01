@@ -35,7 +35,7 @@ LoadVideo ── VIDEO ──▶ AICG3D RelayVSR 分窗视频放大 ──▶ �
 |---|---|
 | `relay_vsr_model` | RelayVSR 放大模型，放在 `models/diffusion_models/RelayVSR/`。倍数写在权重里：x2 / x4。 |
 | `relay_vsr_vae` | Flash 解码 VAE，放在 `models/vae/RelayVSR/`。与模型倍数不符时会自动换成同倍数的那一个。 |
-| `relay_vsr_detail` | 模型细节叠加比例，默认 `1.0`；`0` 等于纯放大。画面偏噪可降到 `0.75~0.85`。 |
+| `relay_vsr_detail` | 模型细节叠加比例，默认 `0`（纯双三次放大）；`1.0` = 完整模型细节。需要更锐时调高，画面发噪就留在 `0.25~0.5`。 |
 | `window_memory_mb` | 单个窗口允许占用的内存（MB），节点按它反推窗口帧数。 |
 | `window_overlap_frames` | 相邻窗口共享的上下文帧数，默认 `30`（每侧 15 帧，正好覆盖 RelayVSR 每 15 帧一个关键帧的间隔）。 |
 | `lock_source_exposure` | 把每窗亮度锁回原片，减少窗口之间的曝光跳变；画面发灰可关。 |
@@ -49,7 +49,23 @@ LoadVideo ── VIDEO ──▶ AICG3D RelayVSR 分窗视频放大 ──▶ �
 - 最小窗口从 39 帧提高到 45 帧，避免窗口太短时 RelayVSR 关键帧上下文不足。
 - 默认窗口重叠从 24 提高到 30 帧（每侧 15 帧）；窗口太小时会自动缩小重叠。
 
-### 3. 分段抽卡：`抽卡此段` + `抽卡并接续`
+### 3. 「最终合成 · 高清成片」也按窗口处理
+
+「最终合成 · 高清成片」先按段落顺序拼成整片，再把整片高清阶段（H3 二采、SeedVR2 / RTX VSR / VOSR2
+修复、RelayVSR 放大）统一交给同一套时间窗口引擎：
+
+- 每窗按 `max_window_frames` 上限和 `window_memory_mb` 内存预算决定实际帧数，前后窗口保留
+  `window_overlap_frames` 的共享上下文帧；
+- 每窗只保留中段输出，逐窗写盘后按顺序拼接，最后封装原始音轨；
+- 内存只跟单窗大小有关，与片长无关；「成片高清二采放大」和独立
+  「RelayVSR 分窗视频放大」用的是同一套分窗逻辑；
+- 运行报告会打印时间窗口数与实际内存预算；窗口参数在开启 H3 二采、修复或 RelayVSR
+  任一项后显示在节点上。
+
+> 说明：节点仍然会先把整条段落链合成成片（逐段解码、逐段写进同一个编码器），然后高清阶段
+> 再按窗口读取这条成片；不会把整片一次性读进内存。
+
+### 4. 分段抽卡：`抽卡此段` + `抽卡并接续`
 
 - 原「抽卡时段」按钮更名为 **「抽卡此段」**，只重抽当前段。
 - 新增 **「抽卡并接续」**：从当前段一路重抽到最后一段；在最后一段点击时只抽这一段。
@@ -58,7 +74,10 @@ LoadVideo ── VIDEO ──▶ AICG3D RelayVSR 分窗视频放大 ──▶ �
   - 整条链在跑时，「抽卡此段」自动压灰；抽卡自己提交的任务不会被误判成「整链在跑」。
   - 队列清空广播、`/queue` 查询和 prompt id 三重兜底，刷新页面或漏收事件也不会把按钮永久压灰。
 
-### 4. 一键回填提示词
+如果你对某一段生成的视频不满意，**不用等整条链跑完再回来抽**：直接在该段点「抽卡并接续」，
+它会从这一段重新抽并一路跑完后面所有段落，真正实现无限抽卡；点的是最后一段时只重抽最后一段。
+
+### 5. 一键回填提示词
 
 分段提示词解析节点新增 **「一键回填提示词」**，是「一键填入全部视频段落」的逆向操作：
 
@@ -67,7 +86,7 @@ LoadVideo ── VIDEO ──▶ AICG3D RelayVSR 分窗视频放大 ──▶ �
 - 同时还原 `【第N段｜X秒】` 段标题和秒数；
 - 空段落自动跳过并提示。
 
-### 5. 分段预览持久化
+### 6. 分段预览持久化
 
 - 后端在段落输出里增加 `persistent_view`（`/view` 引用），分段视频文件留在 `output` 里。
 - 前端把该引用记进节点属性，重新打开工作流时自动把已经跑好的段落挂回预览卡片，
@@ -75,18 +94,18 @@ LoadVideo ── VIDEO ──▶ AICG3D RelayVSR 分窗视频放大 ──▶ �
 - 同时记录「本次进程里跑过哪些段落」，单段抽卡 / 接续抽卡只有在上一段确实有进程内缓存时才走缓存，
   刚重启时仍按真实连线执行，避免读不到缓存却假装接上。
 
-### 6. 台词标签自动修复
+### 7. 台词标签自动修复
 
 - 打开工作流时自动把历史稿里的 `<d><d>台词</d></d>` 合并成一对标签；
 - 编辑器内和序列化时清掉台词块内部残留的 `<d>` / `</d>`；
 - 避免「编辑器里看起来正常、抽卡时模型却收到嵌套标签」的隐形错位。
 
-### 7. 旧工作流参数迁移
+### 8. 旧工作流参数迁移
 
 - 旧存档没有 `window_memory_mb` 时，按旧字段顺序自动重排，不会把 `max_window_frames` 的值
   错写进 `sample_preview`。
 - 旧存档里恰好等于旧默认 `24` 的窗口重叠，自动升级为当前默认 `30`。
-- 分窗参数只在 RelayVSR 开启时显示，不再要求先展开「高级设置」。
+- 分窗参数在 H3 二采、修复或 RelayVSR 任一开启时显示，不再要求先展开「高级设置」。
 
 ---
 
@@ -105,8 +124,9 @@ LoadVideo ── VIDEO ──▶ AICG3D RelayVSR 分窗视频放大 ──▶ �
   避免「6」之类的误粘内容变成每段开头的台词。
 - **分窗保留帧原地搬移**：把保留帧搬回缓冲区开头再切片，少分配一份窗口大小的张量，
   降低峰值内存。
-- **细节强度默认值修正**：`relay_vsr_detail` 从 `0.5` 改为 `1.0`，与官方推荐和节点说明一致；
-  旧值 `0.5` 只会让画面更糊。
+- **细节强度默认值改为 `0`**：默认输出纯双三次放大，不叠加 RelayVSR 模型细节；
+  需要模型细节时手动调高到 `0.75~1.0`。原 `0.5` 是半强度，现在把「纯放大」和
+  「完整模型细节」两端明确出来，默认取干净的一端。
 
 ---
 
@@ -117,10 +137,10 @@ LoadVideo ── VIDEO ──▶ AICG3D RelayVSR 分窗视频放大 ──▶ �
 | [aicg3d/routes.py](aicg3d/routes.py) | 静默客户端断开时的 `ConnectionResetError` / `ConnectionAbortedError` traceback |
 | [aicg3d_h3easy/nodes.py](aicg3d_h3easy/nodes.py) | 段落输出增加 `persistent_view`；抽卡提示文案更新 |
 | [aicg3d_h3easy/relay_vsr.py](aicg3d_h3easy/relay_vsr.py) | 按倍数查找模型 / VAE；VAE 与模型不匹配时自动切换 |
-| [aicg3d_h3easy/final_upscale.py](aicg3d_h3easy/final_upscale.py) | 新 RelayVSR 独立节点；内存预算分窗；最小窗口 / 重叠默认值；原地搬移；纯放大不要求 H3 |
-| [aicg3d_h3easy/final_sequence_packed.py](aicg3d_h3easy/final_sequence_packed.py) | 成片数据不再携带外部 `sampler` / `sigmas`，二采用自身参数 |
+| [aicg3d_h3easy/final_upscale.py](aicg3d_h3easy/final_upscale.py) | 新 RelayVSR 独立节点；内存预算分窗；最小窗口 / 重叠默认值；原地搬移；纯放大不要求 H3；高清报告增加窗口预算 |
+| [aicg3d_h3easy/final_sequence_packed.py](aicg3d_h3easy/final_sequence_packed.py) | 成片数据不再携带外部 `sampler` / `sigmas`；「最终合成 · 高清成片」描述补齐整片分窗 |
 | [web/aicg3d_prompt_split.js](web/aicg3d_prompt_split.js) | 一键回填；全局提示词过滤；提示信息回显 |
-| [web/minimax_h3_easy_ui_v4.js](web/minimax_h3_easy_ui_v4.js) | 抽卡此段 / 接续抽卡；预览持久化；台词标签修复；分窗参数迁移与显示 |
+| [web/minimax_h3_easy_ui_v4.js](web/minimax_h3_easy_ui_v4.js) | 抽卡此段 / 接续抽卡；预览持久化；台词标签修复；分窗参数迁移，并在二采 / 修复 / RelayVSR 开启时显示 |
 | [workflows/23.AICG3D-RelayVSR 视频放大独立工作流.json](workflows/23.AICG3D-RelayVSR%20视频放大独立工作流.json) | 新增独立 RelayVSR 放大工作流 |
 
 ---

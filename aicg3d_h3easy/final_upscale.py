@@ -58,6 +58,8 @@ class MiniMaxH3EasyFinalHighResUpscale:
         "再可选叠加 SeedVR2 / RTX VSR / VOSR2 画质修复或视频超分。"
         "整片还可追加 RelayVSR 放大；RelayVSR 不接收音频，最后仍封装原始音轨。"
         "长片自动按带重叠的时间窗口处理，只取各窗口中段，不在分段接缝处做混合；"
+        "窗口上限由 max_window_frames 控制，实际帧数按 window_memory_mb 的内存预算收紧，"
+        "window_overlap_frames 控制相邻窗口共享的上下文帧；"
         "最终曝光对齐未处理成片，音频原轨直接封装，不经过二采或超分。"
     )
 
@@ -295,13 +297,14 @@ class MiniMaxH3EasyFinalHighResUpscale:
                 "relay_vsr_detail": (
                     "FLOAT",
                     {
-                        "default": 1.0,
+                        "default": 0.0,
                         "min": 0.0,
                         "max": 1.0,
                         "step": 0.01,
                         "tooltip": (
-                            "Flash 解码在双三次放大之上叠加的模型细节比例：1.0 是完整模型输出，"
-                            "0 等于纯放大。调低只会更糊，画面偏噪时用 0.75~0.85。"
+                            "模型细节在双三次放大之上的叠加比例：默认 0 = 纯双三次放大，"
+                            "不叠加模型细节；1.0 = 完整模型输出。需要更锐的细节时调高，"
+                            "画面发噪就留在低档。"
                         ),
                     },
                 ),
@@ -913,7 +916,7 @@ class MiniMaxH3EasyFinalHighResUpscale:
         relay_vsr_enabled=False,
         relay_vsr_model="",
         relay_vsr_vae="",
-        relay_vsr_detail=0.5,
+        relay_vsr_detail=0.0,
         relay_lock_source_exposure=True,
         model=None,
         sampler=None,
@@ -1127,9 +1130,14 @@ class MiniMaxH3EasyFinalHighResUpscale:
                 output_path=target_path,
                 output_duration=float(total_frames) / max(1e-6, fps),
             )
+            window_budget = (
+                "自动"
+                if int(window_memory_mb or 0) <= 0
+                else f"{int(window_memory_mb)}MB"
+            )
             report = (
                 f"成片高清完成：{total_frames} 帧，{len(plans)} 个时间窗口，"
-                f"输出 {output_width}x{output_height}；"
+                f"窗口内存预算 {window_budget}，输出 {output_width}x{output_height}；"
                 f"H3 二采 {'开' if use_second_pass else '关'}；"
                 f"RelayVSR {'开' if use_relay_vsr else '关'}"
                 f"{f'（{relay_vsr_model} + {relay_vsr_vae}）' if use_relay_vsr else ''}；"
@@ -1248,13 +1256,14 @@ class MiniMaxH3EasyRelayVSRUpscale(MiniMaxH3EasyFinalHighResUpscale):
                 "relay_vsr_detail": (
                     "FLOAT",
                     {
-                        "default": 1.0,
+                        "default": 0.0,
                         "min": 0.0,
                         "max": 1.0,
                         "step": 0.01,
                         "tooltip": (
-                            "Flash 解码在双三次放大之上叠加的模型细节比例：1.0 是完整模型输出，"
-                            "0 等于纯放大。调低只会更糊，画面偏噪时用 0.75~0.85。"
+                            "模型细节在双三次放大之上的叠加比例：默认 0 = 纯双三次放大，"
+                            "不叠加模型细节；1.0 = 完整模型输出。需要更锐的细节时调高，"
+                            "画面发噪就留在低档。"
                         ),
                     },
                 ),
@@ -1320,7 +1329,7 @@ class MiniMaxH3EasyRelayVSRUpscale(MiniMaxH3EasyFinalHighResUpscale):
         filename_prefix="video/RelayVSR_Upscale",
         relay_vsr_model="",
         relay_vsr_vae="",
-        relay_vsr_detail=1.0,
+        relay_vsr_detail=0.0,
         lock_source_exposure=True,
         window_memory_mb=3072,
         window_overlap_frames=30,

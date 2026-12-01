@@ -192,6 +192,8 @@ class MiniMaxH3EasyFinalHighResUpscalePacked(
         "整片二采始终使用本节点的采样器、调度器、步数和降噪，"
         "不会继承「智能短剧台」上连接的外部采样器 / 外部 SIGMAS。"
         "整片二采、画质修复、超分和原始曝光锁定都在这个节点内完成，不会回到分段采样。"
+        "整片高清按带重叠的时间窗口处理：窗口大小由 max_window_frames、window_memory_mb "
+        "和 window_overlap_frames 控制，内存只跟窗口大小有关，与片长无关。"
         "RelayVSR 可作为独立整片放大步骤开启，原始音轨始终不经过画面处理。"
         "可选二采精修 LoRA 只作用于整片二采模型；高级参数默认折叠。"
     )
@@ -272,7 +274,7 @@ class MiniMaxH3EasyFinalHighResUpscalePacked(
 
 
 class MiniMaxH3EasyFinalSequenceUpscale(MiniMaxH3EasyFinalSequenceCombine):
-    """Assemble the full sequence and finish HD processing in one node."""
+    """Assemble the full sequence and finish HD processing in overlapping windows."""
 
     FUNCTION = "final_sequence_upscale"
     RETURN_TYPES = ("VIDEO", "STRING", "STRING", "STRING")
@@ -282,6 +284,8 @@ class MiniMaxH3EasyFinalSequenceUpscale(MiniMaxH3EasyFinalSequenceCombine):
         "整片 H3 二采、画质修复、RelayVSR 和原音轨封装。"
         "整片二采只使用本节点的采样器、调度器、步数和降噪，不继承「智能短剧台」上连接的外部采样器 / SIGMAS；"
         "二采和 RelayVSR 同时开启时先放大潜空间再叠加 RelayVSR。"
+        "整片高清按带重叠的时间窗口处理：窗口大小由 max_window_frames、window_memory_mb "
+        "和 window_overlap_frames 控制，内存只跟窗口大小有关，与片长无关。"
         "所有高清开关都关闭时直接输出最终合成视频，不会重复采样或报错。"
     )
 

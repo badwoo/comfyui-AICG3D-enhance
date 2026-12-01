@@ -6674,7 +6674,7 @@ function syncFinalUpscaleWidgets(node, { adjustHeight = true } = {}) {
     const targetSize = secondPass && upscaleMode.includes("目标分辨率");
     const repairOnly = secondPass && upscaleMode.includes("仅采样修复");
     const scaleByFactor = secondPass && !targetSize && !repairOnly;
-    const windowSettings = secondPass || repairActive;
+    const windowSettings = secondPass || repairActive || relayOn;
     const changed = [
         setConditionalWidgetVisible(node, getWidget(node, "show_advanced_settings"), compact, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "refiner_lora"), compact && secondPass, { adjustHeight }),
@@ -6695,10 +6695,10 @@ function syncFinalUpscaleWidgets(node, { adjustHeight = true } = {}) {
         setConditionalWidgetVisible(node, getWidget(node, "tile_height"), secondPass && tiled && advanced, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "tile_overlap"), secondPass && tiled && advanced, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "tile_fade"), secondPass && tiled && advanced, { adjustHeight }),
-        // 分窗参数只服务于 RelayVSR 整片放大；关闭 RelayVSR 时三格一起收起。
-        setConditionalWidgetVisible(node, getWidget(node, "max_window_frames"), relayOn, { adjustHeight }),
-        setConditionalWidgetVisible(node, getWidget(node, "window_memory_mb"), relayOn, { adjustHeight }),
-        setConditionalWidgetVisible(node, getWidget(node, "window_overlap_frames"), relayOn, { adjustHeight }),
+        // 分窗参数服务于所有整片高清步骤（H3 二采、修复、RelayVSR），开启任一项时显示。
+        setConditionalWidgetVisible(node, getWidget(node, "max_window_frames"), windowSettings, { adjustHeight }),
+        setConditionalWidgetVisible(node, getWidget(node, "window_memory_mb"), windowSettings, { adjustHeight }),
+        setConditionalWidgetVisible(node, getWidget(node, "window_overlap_frames"), windowSettings, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "sample_preview"), secondPass && advanced, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "preview_interval"), secondPass && previewOn && advanced, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "relay_vsr_enabled"), true, { adjustHeight }),
@@ -10923,7 +10923,7 @@ function installSequenceActionRow(node) {
     node.__h3SequenceChainButton = makeButton(SEQUENCE_CHAIN_LABEL, "primary", () => startSequenceChainDraw(node));
     node.__h3SequenceStopButton = makeButton("停止抽卡", "danger", () => stopSequenceDraw(node));
     node.__h3SequenceDrawButton.title = "只重复生成当前段落；其他段落保持最后一次结果";
-    node.__h3SequenceChainButton.title = "从当前段落开始一路抽到最后一段；在最后一段点它就只抽这一段";
+    node.__h3SequenceChainButton.title = "从当前段落开始一路抽到最后一段；在最后一段点它就只抽这一段。对某段视频不满意时，直接在该段点它重抽并跑完剩余段落，不用等整片跑完后再回来抽。";
     node.__h3SequenceStopButton.title = "停止当前段落的连续抽卡，保留已完成结果";
     refreshSequenceDrawButtons(node);
     let domWidget = null;
