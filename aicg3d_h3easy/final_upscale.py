@@ -297,14 +297,14 @@ class MiniMaxH3EasyFinalHighResUpscale:
                 "relay_vsr_detail": (
                     "FLOAT",
                     {
-                        "default": 0.0,
+                        "default": 0.5,
                         "min": 0.0,
                         "max": 1.0,
                         "step": 0.01,
                         "tooltip": (
-                            "模型细节在双三次放大之上的叠加比例：默认 0 = 纯双三次放大，"
-                            "不叠加模型细节；1.0 = 完整模型输出。需要更锐的细节时调高，"
-                            "画面发噪就留在低档。"
+                            "模型细节在双三次放大之上的叠加比例：0 = 纯双三次放大，"
+                            "1.0 = 完整模型输出，默认 0.5 为半强度。需要更锐时调高，"
+                            "画面发噪就调低。"
                         ),
                     },
                 ),
@@ -916,7 +916,7 @@ class MiniMaxH3EasyFinalHighResUpscale:
         relay_vsr_enabled=False,
         relay_vsr_model="",
         relay_vsr_vae="",
-        relay_vsr_detail=0.0,
+        relay_vsr_detail=0.5,
         relay_lock_source_exposure=True,
         model=None,
         sampler=None,
@@ -1256,14 +1256,14 @@ class MiniMaxH3EasyRelayVSRUpscale(MiniMaxH3EasyFinalHighResUpscale):
                 "relay_vsr_detail": (
                     "FLOAT",
                     {
-                        "default": 0.0,
+                        "default": 0.5,
                         "min": 0.0,
                         "max": 1.0,
                         "step": 0.01,
                         "tooltip": (
-                            "模型细节在双三次放大之上的叠加比例：默认 0 = 纯双三次放大，"
-                            "不叠加模型细节；1.0 = 完整模型输出。需要更锐的细节时调高，"
-                            "画面发噪就留在低档。"
+                            "模型细节在双三次放大之上的叠加比例：0 = 纯双三次放大，"
+                            "1.0 = 完整模型输出，默认 0.5 为半强度。需要更锐时调高，"
+                            "画面发噪就调低。"
                         ),
                     },
                 ),
@@ -1329,7 +1329,7 @@ class MiniMaxH3EasyRelayVSRUpscale(MiniMaxH3EasyFinalHighResUpscale):
         filename_prefix="video/RelayVSR_Upscale",
         relay_vsr_model="",
         relay_vsr_vae="",
-        relay_vsr_detail=0.0,
+        relay_vsr_detail=0.5,
         lock_source_exposure=True,
         window_memory_mb=3072,
         window_overlap_frames=30,
