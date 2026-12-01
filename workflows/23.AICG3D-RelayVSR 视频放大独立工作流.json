@@ -1,0 +1,380 @@
+{
+  "id": "51b855b7-fea2-4c07-a705-8c4c0723eb0d",
+  "revision": 0,
+  "last_node_id": 110,
+  "last_link_id": 1,
+  "nodes": [
+    {
+      "id": 100,
+      "type": "MarkdownNote",
+      "pos": [
+        -1050,
+        -470
+      ],
+      "size": [
+        1345.2099609375,
+        90
+      ],
+      "flags": {
+        "allow_interaction": true
+      },
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "color": "#fff0",
+      "bgcolor": "#fff0",
+      "widgets_values": [
+        "# AICG3D-RelayVSR 分窗视频放大"
+      ]
+    },
+    {
+      "id": 103,
+      "type": "MarkdownNote",
+      "pos": [
+        -209.15801631750423,
+        -318.73686245109116
+      ],
+      "size": [
+        274.447265625,
+        52
+      ],
+      "flags": {
+        "allow_interaction": true
+      },
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "color": "#fff0",
+      "bgcolor": "#fff0",
+      "widgets_values": [
+        "## ③ 保存成片"
+      ]
+    },
+    {
+      "id": 101,
+      "type": "MarkdownNote",
+      "pos": [
+        -1098.526358700296,
+        -241.42103669427416
+      ],
+      "size": [
+        274.447265625,
+        52
+      ],
+      "flags": {
+        "allow_interaction": true
+      },
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "color": "#fff0",
+      "bgcolor": "#fff0",
+      "widgets_values": [
+        "## ① 载入视频"
+      ]
+    },
+    {
+      "id": 102,
+      "type": "MarkdownNote",
+      "pos": [
+        -762.8422745645707,
+        -233.8947228470048
+      ],
+      "size": [
+        933.130859375,
+        52
+      ],
+      "flags": {
+        "allow_interaction": true
+      },
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "color": "#fff0",
+      "bgcolor": "#fff0",
+      "widgets_values": [
+        "## ② 自动切片 → 逐窗放大 → 拼接 → 保存"
+      ]
+    },
+    {
+      "id": 1,
+      "type": "LoadVideo",
+      "pos": [
+        -1000,
+        -80
+      ],
+      "size": [
+        330,
+        647.9130434782609
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "文件",
+          "name": "file",
+          "type": "COMBO",
+          "widget": {
+            "name": "file"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "选择要上传的文件",
+          "name": "upload",
+          "type": "IMAGEUPLOAD",
+          "widget": {
+            "name": "upload"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "视频",
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "slot_index": 0,
+          "links": [
+            1,
+            3
+          ]
+        }
+      ],
+      "title": "载入待放大视频",
+      "properties": {
+        "Node name for S&R": "LoadVideo"
+      },
+      "widgets_values": [
+        "",
+        "image"
+      ],
+      "widgets_values_named": {
+        "file": "AICG3D_segment_0009_20261121_001607_a0385777d2.mp4",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 2,
+      "type": "AICG3D_H3RelayVSRUpscale",
+      "pos": [
+        -470,
+        -80
+      ],
+      "size": [
+        480,
+        1116.7826086956522
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "video",
+          "name": "video",
+          "type": "VIDEO",
+          "link": 1
+        },
+        {
+          "localized_name": "filename_prefix",
+          "name": "filename_prefix",
+          "type": "STRING",
+          "widget": {
+            "name": "filename_prefix"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "relay_vsr_model",
+          "name": "relay_vsr_model",
+          "type": "COMBO",
+          "widget": {
+            "name": "relay_vsr_model"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "relay_vsr_vae",
+          "name": "relay_vsr_vae",
+          "type": "COMBO",
+          "widget": {
+            "name": "relay_vsr_vae"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "relay_vsr_detail",
+          "name": "relay_vsr_detail",
+          "type": "FLOAT",
+          "widget": {
+            "name": "relay_vsr_detail"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "lock_source_exposure",
+          "name": "lock_source_exposure",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "lock_source_exposure"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "window_memory_mb",
+          "name": "window_memory_mb",
+          "type": "INT",
+          "widget": {
+            "name": "window_memory_mb"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "window_overlap_frames",
+          "name": "window_overlap_frames",
+          "type": "INT",
+          "widget": {
+            "name": "window_overlap_frames"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "release_before_run",
+          "name": "release_before_run",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "release_before_run"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "cleanup_after_run",
+          "name": "cleanup_after_run",
+          "type": "COMBO",
+          "widget": {
+            "name": "cleanup_after_run"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "video",
+          "name": "video",
+          "type": "VIDEO",
+          "slot_index": 0,
+          "links": [
+            5
+          ]
+        },
+        {
+          "localized_name": "saved_file",
+          "name": "saved_file",
+          "type": "STRING",
+          "slot_index": 1,
+          "links": []
+        },
+        {
+          "localized_name": "upscale_report",
+          "name": "upscale_report",
+          "type": "STRING",
+          "slot_index": 2,
+          "links": []
+        }
+      ],
+      "title": "分窗 RelayVSR 放大（自动切片 + 拼接 + 原音轨封装）",
+      "properties": {
+        "Node name for S&R": "AICG3D_H3RelayVSRUpscale"
+      },
+      "widgets_values": [
+        "video/RelayVSR_Upscale_Work",
+        "RelayVSR\\relayvsr_x2_lightx2v_int8_convrot.safetensors",
+        "RelayVSR\\relayvsr_flash_vae_x2_fp32.safetensors",
+        1.0,
+        true,
+        4096,
+        30,
+        true,
+        "卸载模型"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "video/RelayVSR_Upscale_Work",
+        "relay_vsr_model": "RelayVSR\\relayvsr_x2_lightx2v_int8_convrot.safetensors",
+        "relay_vsr_vae": "RelayVSR\\relayvsr_flash_vae_x2_fp32.safetensors",
+        "relay_vsr_detail": 0.5,
+        "lock_source_exposure": true,
+        "window_memory_mb": 8192,
+        "window_overlap_frames": 15,
+        "release_before_run": true,
+        "cleanup_after_run": "卸载模型"
+      }
+    },
+    {
+      "id": 110,
+      "type": "MarkdownNote",
+      "pos": [
+        923.6971721855535,
+        397.30335907034674
+      ],
+      "size": [
+        1600,
+        380
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "使用说明",
+      "properties": {},
+      "widgets_values": [
+        "## RelayVSR 分窗视频放大\n\n整条视频按内存预算自动切片，逐窗 RelayVSR 放大后再拼接，最后封装原音轨。片长不再决定内存占用。\n\n**用法**：把视频拖到「载入视频」→ 直接运行。结果在 `output/video/RelayVSR_Upscale_*.mp4`。\n\n### 怎么调才清晰\n- **细节强度 detail 默认 1.0**（官方默认）。它是模型细节叠加在双三次放大之上的比例，**0 等于纯放大**。调低只会更糊，觉得画面发噪再用 0.75~0.85。\n- **优先用 x2（lightx2v）这一对**：官方教程写明这对是 LightX2V 专门为\"视频生成之后的放大\"重训的，H3 出片就是它的目标场景。x4 是原始通用权重，放大倍数更高但更吃力。\n- **窗口越大越好**：每窗 RelayVSR 只画关键帧再补帧，窗口越大、关键帧越多、画面越稳。`window_memory_mb` 提到 4096~6144 能显著减少窗口数。\n- **曝光锁定**：只做整体亮度增益，画面发灰可以关掉。\n\n### 切换 x2 / x4\n节点里直接选 `relay_vsr_model` 即可，**Flash VAE 会自动换成同倍数的那一个**，不用手动配对（倍数写死在权重里，混用无法解码）。\nx4 输出是 4 倍，很吃内存：`window_memory_mb` 太小时会直接提示你调大或换回 x2。\n\n### 其他\n- 长片按窗口顺序处理，可随时中断；中途失败会保留临时文件便于排查。\n- 想再追求画质，可把 `window_memory_mb` 调到 6144 后再跑一遍对比。"
+      ],
+      "widgets_values_named": {
+        "text": "## RelayVSR 分窗视频放大\n\n整条视频按内存预算自动切片，逐窗 RelayVSR 放大后再拼接，最后封装原音轨。片长不再决定内存占用。\n\n**用法**：把视频拖到「载入视频」→ 直接运行。结果在 `output/video/RelayVSR_Upscale_*.mp4`。\n\n### 怎么调才清晰\n- **细节强度 detail 默认 1.0**（官方默认）。它是模型细节叠加在双三次放大之上的比例，**0 等于纯放大**。调低只会更糊，觉得画面发噪再用 0.75~0.85。\n- **优先用 x2（lightx2v）这一对**：官方教程写明这对是 LightX2V 专门为\"视频生成之后的放大\"重训的，H3 出片就是它的目标场景。x4 是原始通用权重，放大倍数更高但更吃力。\n- **窗口越大越好**：每窗 RelayVSR 只画关键帧再补帧，窗口越大、关键帧越多、画面越稳。`window_memory_mb` 提到 4096~6144 能显著减少窗口数。\n- **曝光锁定**：只做整体亮度增益，画面发灰可以关掉。\n\n### 切换 x2 / x4\n节点里直接选 `relay_vsr_model` 即可，**Flash VAE 会自动换成同倍数的那一个**，不用手动配对（倍数写死在权重里，混用无法解码）。\nx4 输出是 4 倍，很吃内存：`window_memory_mb` 太小时会直接提示你调大或换回 x2。\n\n### 其他\n- 长片按窗口顺序处理，可随时中断；中途失败会保留临时文件便于排查。\n- 想再追求画质，可把 `window_memory_mb` 调到 6144 后再跑一遍对比。"
+      },
+      "color": "#432",
+      "bgcolor": "#653"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      2,
+      0,
+      "VIDEO"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.7320500000000018,
+      "offset": [
+        1225.4466971316626,
+        338.9841113556248
+      ]
+    },
+    "frontendVersion": "1.24.0"
+  },
+  "version": 0.4
+}

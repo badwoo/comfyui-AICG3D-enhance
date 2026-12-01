@@ -1,5 +1,6 @@
 # Copyright (C) 2026 AICG3D
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Modified by badwoo on 2026-11-26 for comfyui-AICG3D-enhance; see README.md.
 
 """Single-line handoff from final sequence assembly to final HD processing.
 
@@ -28,8 +29,6 @@ class MiniMaxH3FinalSequence:
     video: Any
     h3_bundle: base.MiniMaxH3Bundle
     model: Any = None
-    sampler: Any = None
-    sigmas: Any = None
     saved_file: str = ""
     seam_report: str = ""
     cleanup_scope: str = ""
@@ -157,8 +156,6 @@ class MiniMaxH3EasyFinalSequenceCombine(base.MiniMaxH3EasySequenceCombine):
             video=video,
             h3_bundle=config.bundle,
             model=getattr(config, "model", None),
-            sampler=getattr(config, "sampler", None),
-            sigmas=getattr(config, "sigmas", None),
             saved_file=str(saved_file or ""),
             seam_report=str(seam_report or ""),
             cleanup_scope=base._sequence_runtime_scope(
@@ -191,7 +188,9 @@ class MiniMaxH3EasyFinalHighResUpscalePacked(
     """Final HD processing with one linked input and compact frontend controls."""
 
     DESCRIPTION = (
-        "接「最终合成」的「成片数据」一根线即可。H3 模型组合、采样器和调度器随成片数据传入；"
+        "接「最终合成」的「成片数据」一根线即可。H3 模型组合随成片数据传入；"
+        "整片二采始终使用本节点的采样器、调度器、步数和降噪，"
+        "不会继承「智能短剧台」上连接的外部采样器 / 外部 SIGMAS。"
         "整片二采、画质修复、超分和原始曝光锁定都在这个节点内完成，不会回到分段采样。"
         "RelayVSR 可作为独立整片放大步骤开启，原始音轨始终不经过画面处理。"
         "可选二采精修 LoRA 只作用于整片二采模型；高级参数默认折叠。"
@@ -268,8 +267,6 @@ class MiniMaxH3EasyFinalHighResUpscalePacked(
             video=final_sequence.video,
             h3_bundle=final_sequence.h3_bundle,
             model=model,
-            sampler=final_sequence.sampler,
-            sigmas=final_sequence.sigmas,
             **kwargs,
         )
 
@@ -283,6 +280,8 @@ class MiniMaxH3EasyFinalSequenceUpscale(MiniMaxH3EasyFinalSequenceCombine):
     DESCRIPTION = (
         "接最后一段「视频段落」，一个节点完成整片顺序拼接、原始曝光对齐、"
         "整片 H3 二采、画质修复、RelayVSR 和原音轨封装。"
+        "整片二采只使用本节点的采样器、调度器、步数和降噪，不继承「智能短剧台」上连接的外部采样器 / SIGMAS；"
+        "二采和 RelayVSR 同时开启时先放大潜空间再叠加 RelayVSR。"
         "所有高清开关都关闭时直接输出最终合成视频，不会重复采样或报错。"
     )
 

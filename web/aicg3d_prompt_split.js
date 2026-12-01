@@ -1,10 +1,12 @@
 /* ==========================================================================
    AICG3D 分段提示词解析 —— 前端交互
+   Modified by badwoo on 2026-11-27 for comfyui-AICG3D-enhance; see README.md.
 
    给「AICG3D 分段提示词解析」节点加两件事：
      1. 一个按钮：一键把解析结果填进画布上每个「视频段落」节点。
      2. 全局提示词：统一拼接到每一段，不写入剪贴板或自动覆盖。
      3. 提示词优化：复用全局优化器，保持分段数量和时长后写回文本。
+     4. 一个按钮：把每个「视频段落」里的提示词按顺序合回文本框，是第 1 项的逆向。
 
    解析规则与 prompt_split.py 保持一致。
    ========================================================================== */
@@ -37,6 +39,7 @@ const PROMPT_SPLIT_WIDGET_ORDER = [
 /* 一次最多解析并填入多少段。段落节点够多就能一直往后加，这里只留个安全上限。 */
 const MAX_SEGMENTS = 64;
 const BUTTON_PREFIX = "一键填入全部视频段落";
+const BACKFILL_BUTTON = "一键回填提示词";
 const SEED_MAX = 4294967294;
 const SEED_CONTROL_NAMES = ["control_after_generate", "control_before_generate"];
 
@@ -453,6 +456,14 @@ function notify(message, severity = "success") {
     else console.info("[AICG3D 分段提示词] " + message);
 }
 
+/* 全局提示词写的是统一约束；只有数字、标点（比如误粘进去的秒数 "6"）不可能是约束，
+   一旦被拼到每段开头就成了模型嘴里的台词，所以直接不算数。 */
+function usableGlobalPrompt(text) {
+    const value = normalizeText(text).trim();
+    if (!value) return "";
+    return /[A-Za-z\u4e00-\u9fff]/.test(value) ? value : "";
+}
+
 function composeSegmentPrompt(globalText, segmentText) {
     const globalValue = normalizeText(globalText).trim();
     const segmentValue = normalizeText(segmentText).trim();
@@ -462,6 +473,15 @@ function composeSegmentPrompt(globalText, segmentText) {
         return segmentValue;
     }
     return `${globalValue}\n\n${segmentValue}`;
+}
+
+/* composeSegmentPrompt 的反向：先摘掉每段开头的全局提示词，回填才是干净的分段正文。 */
+function stripGlobalPrompt(globalText, segmentText) {
+    const globalValue = normalizeText(globalText).trim();
+    const segmentValue = normalizeText(segmentText).trim();
+    if (!globalValue) return segmentValue;
+    if (!segmentValue.startsWith(globalValue)) return segmentValue;
+    return segmentValue.slice(globalValue.length).replace(/^\n+/, "").trim();
 }
 
 function buttonOf(node) {
@@ -592,7 +612,11 @@ function fillSegments(node, options = {}) {
     if (!graph) return 0;
 
     const text = readWidget(node, "text", "");
-    const globalText = readWidget(node, "global_text", "");
+    const rawGlobal = readWidget(node, "global_text", "");
+    const globalText = usableGlobalPrompt(rawGlobal);
+    const droppedGlobal = !globalText && Boolean(String(rawGlobal || "").trim());
+    /* 脏值留在框里没人看得见（框默认折叠），下次填入又会拼一遍，所以直接清掉。 */
+    if (droppedGlobal) writeWidget(node, "global_text", "");
     const mode = readWidget(node, "mode", "自动识别");
     const customRegex = readWidget(node, "custom_regex", "");
     const keepHeader = Boolean(readWidget(node, "keep_header", false));
@@ -661,7 +685,12 @@ function fillSegments(node, options = {}) {
     if (options.silent !== true) {
         const linked = targets.filter((target) => promptTakenByLink(node, target, graph)).length;
         const notes = [`已把 ${used} 段写进「视频段落」节点`];
-        if (String(globalText || "").trim()) notes.push("全局提示词已拼接到每段");
+        if (droppedGlobal) notes.push("全局提示词里只有数字/符号，已清空（否则会被拼到每段开头）");
+        if (String(globalText || "").trim()) {
+            // 全局提示词可以折叠在开关后面，回显开头几个字，写错了才看得出每段被拼的是什么。
+            const head = normalizeText(globalText).trim().split("\n")[0].slice(0, 24);
+            notes.push(`全局提示词「${head}」已拼接到每段`);
+        }
         if (seedsWritten) {
             notes.push(`种子按顺序写入 ${seedBase}–${sequenceSeed(seedBase, seedsWritten - 1)}`);
         }
@@ -689,6 +718,41 @@ function promptTakenByLink(parserNode, target, graph) {
     if (!link) return false;
     const originId = Array.isArray(link) ? link[1] : (link.origin_id ?? link.source_id);
     return originId !== parserNode.id;
+}
+
+/* 一键回填：把每个「视频段落」里的提示词按段落顺序合回文本框，是「一键填入全部视频段落」的逆向。 */
+function backfillPrompts(node) {
+    const graph = node?.graph || app.graph;
+    if (!graph) return 0;
+
+    const globalText = readWidget(node, "global_text", "");
+    const defaultSeconds = Number(readWidget(node, "default_seconds", 5)) || 5;
+    const targets = orderSegmentNodes(graph, anchorSegmentNode(node, graph));
+    if (!targets.length) {
+        notify("画布上没找到「视频段落」节点。", "error");
+        return 0;
+    }
+
+    const parts = [];
+    for (const target of targets) {
+        const body = stripGlobalPrompt(globalText, readWidget(target, "prompt", ""));
+        if (!body) continue;
+        const seconds = roundSeconds(readWidget(target, "seconds", defaultSeconds));
+        parts.push(`【第${parts.length + 1}段｜${seconds}秒】\n${body}`);
+    }
+    if (!parts.length) {
+        notify("画布上的视频段落都是空提示词，没什么可回填的。", "error");
+        return 0;
+    }
+
+    writeWidget(node, "text", parts.join("\n\n"));
+    node.setDirtyCanvas?.(true, true);
+    graph.setDirtyCanvas?.(true, true);
+    try { graph.change?.(); } catch (err) { /* 标记工作流已修改失败不影响回填 */ }
+
+    const skipped = targets.length - parts.length;
+    notify(`已从 ${parts.length} 个视频段落回填提示词${skipped ? `（跳过 ${skipped} 个空段落）` : ""}，段数和秒数一起写回段标题。`);
+    return parts.length;
 }
 
 function fillSegmentsFromText(node) {
@@ -883,6 +947,14 @@ function install(node) {
     if (button) {
         button.serialize = false;
         button.tooltip = "只按当前节点文本框里的内容，把全局提示词和分段提示词写入每个视频段落；不会读取系统剪贴板。";
+    }
+
+    const backfillButton = node.addWidget("button", BACKFILL_BUTTON, null, () => {
+        backfillPrompts(node);
+    });
+    if (backfillButton) {
+        backfillButton.serialize = false;
+        backfillButton.tooltip = "把每个视频段落里的提示词按顺序合回上面的文本框，段标题和秒数一并还原；是「一键填入全部视频段落」的反向操作。";
     }
 
     const clearButton = node.addWidget("button", "✕ 一键清除全部提示词", null, () => {

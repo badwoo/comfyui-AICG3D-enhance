@@ -3,6 +3,7 @@
     Licensed under the MIT License
     基于 ComfyUI-MiniMaxH3-Easy 修改
     原始来源: https://github.com/nkxx188/ComfyUI-MiniMaxH3-Easy
+    Modified by badwoo on 2026-11-27 for comfyui-AICG3D-enhance; see README.md.
     ========================================================================== */
 
 import { app } from "../../scripts/app.js";
@@ -76,6 +77,11 @@ const PROMPT_VIEW_PROP = "minimax_h3_prompt_view_mode";
 const PROMPT_AUTO_MARKER_PROP = "minimax_h3_auto_prompt_marker";
 const SEQUENCE_GRAPH_SCOPE_PROP = "aicg3d_h3_sequence_cache_scope";
 const FINAL_SEQUENCE_MANUAL_DRAW_PROP = "aicg3d_h3_final_sequence_manual_draw";
+/* 段落节点上两个抽卡按钮的文案：一个只重抽当前段，一个从当前段一路抽到最后一段。 */
+const SEQUENCE_DRAW_LABEL = "抽卡此段";
+const SEQUENCE_DRAW_RUNNING_LABEL = "抽卡中";
+const SEQUENCE_CHAIN_LABEL = "抽卡并接续";
+const SEQUENCE_CHAIN_RUNNING_LABEL = "接续中";
 let sequenceDrawEventsInstalled = false;
 let renderFullRunQueueHookInstalled = false;
 let sequenceQueueHookInstalled = false;
@@ -83,6 +89,19 @@ let sequenceCombineInFlight = false;
 let sequenceCombinePromptId = null;
 const sequenceDrawSessions = new Map();
 const sequenceDrawTargetNodes = new Map();
+/* 整条段落链正在跑的时候，段落的抽卡按钮要压灰：这时点它只会把正在跑的这一段
+   重新排一次队，看起来像抽卡生效了但画面不会变。等整链跑完再放开。 */
+let sequenceChainRunVisible = false;
+let sequenceChainPromptId = null;
+/* 抽卡自己提交的任务要和在队列里点「运行」的整链任务分开：前者不算「整链在跑」，
+   否则刚点完抽卡按钮就把它自己压灰了。 */
+let sequenceDrawSubmitDepth = 0;
+/* 这个页面提交出去、服务端还在跑的 prompt。「抽卡并接续」先打断它再重抽，
+   否则新任务只能排在整链后面，用户点完得等七段全跑完才轮到。 */
+let sequenceRunningPromptId = "";
+/* 本次 ComfyUI 进程里已经跑完的段落节点。后端进程内段落缓存里一定有它们，
+   「抽卡并接续」才能把上一段换成读缓存；重启后没跑过的段落仍旧按真实连线执行。 */
+const sequenceGeneratedSegmentIds = new Set();
 const sequenceCacheOnlyNodes = new Set();
 const sequenceCacheOnlyCounts = new Map();
 const sequenceCacheOnlyIndices = new Map();
@@ -474,6 +493,7 @@ const TEXT = {
     finalUpscaleRepairVaeTiling: ZH_BROWSER ? "SeedVR2 VAE \u5206\u5757" : "SeedVR2 VAE tiling",
     finalUpscaleExposureLock: ZH_BROWSER ? "\u9501\u5b9a\u539f\u59cb\u66dd\u5149" : "Lock source exposure",
     finalUpscaleWindowFrames: ZH_BROWSER ? "\u5355\u7a97\u53e3\u6700\u5927\u5e27\u6570" : "Maximum frames per window",
+    finalUpscaleWindowMemory: ZH_BROWSER ? "\u7a97\u53e3\u5185\u5b58\u9884\u7b97 (MB)" : "Window memory budget (MB)",
     finalUpscaleWindowOverlap: ZH_BROWSER ? "\u7a97\u53e3\u91cd\u53e0\u5e27\u6570" : "Window overlap frames",
     finalUpscalePreview: ZH_BROWSER ? "\u91c7\u6837\u9884\u89c8" : "Sampling preview",
     finalUpscalePreviewInterval: ZH_BROWSER ? "\u9884\u89c8\u95f4\u9694" : "Preview interval",
@@ -1548,6 +1568,7 @@ function localizeFinalUpscaleWidgets(node) {
         repair_vae_tiling: TEXT.finalUpscaleRepairVaeTiling,
         lock_source_exposure: TEXT.finalUpscaleExposureLock,
         max_window_frames: TEXT.finalUpscaleWindowFrames,
+        window_memory_mb: TEXT.finalUpscaleWindowMemory,
         window_overlap_frames: TEXT.finalUpscaleWindowOverlap,
         sample_preview: TEXT.finalUpscalePreview,
         preview_interval: TEXT.finalUpscalePreviewInterval,
@@ -3765,6 +3786,9 @@ function patchGraphToPrompt() {
                 sequencePromptNode.inputs.sequence_scope = sequenceGraphScope(node.graph || app.graph);
                 const drawTarget = sequenceDrawTargetNodes.get(String(node.id));
                 if (drawTarget) {
+                    /* 目标只对这一次提交有效，用完立刻撤掉：留着会让下一次整链运行
+                       也带着「读缓存」的假上一段。 */
+                    sequenceDrawTargetNodes.delete(String(node.id));
                     sequencePromptNode.inputs.sequence_scope = drawTarget.scope;
                     if (String(drawTarget.previousNodeId || "").trim()) {
                         // 单段抽卡必须切断上一段依赖，否则 ComfyUI 会把整条前半链
@@ -4585,12 +4609,29 @@ function dialogueBlockText(block) {
     return editorText(block);
 }
 
+/* <d><d>台词</d></d>（手改、旧稿粘贴常见）会让台词块边界错位：编辑器里只显示一个台词块，
+   序列化却把内层标签原样写回，抽卡时模型收到的是一条看不见的嵌套标签。进编辑器前先并成一对。 */
+function collapseDialogueTags(value) {
+    let text = String(value || "");
+    let previous = null;
+    while (previous !== text) {
+        previous = text;
+        text = text.replace(/<d>\s*<d>/gi, "<d>").replace(/<\/d>\s*<\/d>/gi, "</d>");
+    }
+    return text;
+}
+
+/* 台词块内容里再残留的 <d>/</d> 一律去掉，序列化时只写一对。 */
+function stripDialogueTags(value) {
+    return String(value || "").replace(/<\/?d>/gi, "");
+}
+
 function makeDialogueBlock(value = "") {
     const block = document.createElement("span");
     block.className = DIALOGUE_CLASS;
     block.spellcheck = false;
     block.dataset.dialogue = "true";
-    appendTextWithBreaks(block, value);
+    appendTextWithBreaks(block, stripDialogueTags(value));
     if (!String(value || "")) block.append(makeCaretSentinel());
     return block;
 }
@@ -4607,13 +4648,13 @@ function appendDialogueBlock(container, value = "") {
 }
 
 function appendPromptTextWithDialogueBlocks(container, value) {
-    const source = String(value || "");
+    const source = collapseDialogueTags(value);
     const pattern = /<d>([\s\S]*?)<\/d>/gi;
     let cursor = 0;
     let match;
     while ((match = pattern.exec(source))) {
         appendTextWithBreaks(container, source.slice(cursor, match.index));
-        appendDialogueBlock(container, match[1]);
+        appendDialogueBlock(container, stripDialogueTags(match[1]));
         cursor = match.index + match[0].length;
     }
     appendTextWithBreaks(container, source.slice(cursor));
@@ -4655,8 +4696,28 @@ function promptDocTextFromParts(parts) {
     return (Array.isArray(parts) ? parts : []).map((part) => promptTextFromPart(part)).join("");
 }
 
+/* 旧工作流把 <d><d>…</d></d> 存进了提示词：打开就并成一对，别等用户去改，
+   否则抽卡还是把这条嵌套标签原样送给模型。只在真的带嵌套时才动，其余原样。 */
+function repairPromptDialogueTags(node) {
+    const doc = node?.properties?.[PROMPT_DOC_PROP];
+    const widget = getWidget(node, "prompt");
+    const current = String(doc?.text ?? widget?.value ?? "");
+    const clean = collapseDialogueTags(current);
+    if (clean === current) return;
+    node.properties ||= {};
+    node.properties[PROMPT_DOC_PROP] = {
+        version: 1,
+        text: clean,
+        parts: promptPartsFromText(node, clean),
+    };
+    if (widget) {
+        widget.value = clean;
+        if (widget._state) widget._state.value = clean;
+    }
+}
+
 function promptPartsFromText(node, value) {
-    const text = String(value || "");
+    const text = collapseDialogueTags(value);
     const parts = [];
     const pushText = (chunk) => {
         const next = String(chunk || "");
@@ -4672,7 +4733,7 @@ function promptPartsFromText(node, value) {
         const match = dialogueMatch ? {
             raw: dialogueMatch[0],
             kind: "dialogue",
-            text: dialogueMatch[1] || "",
+            text: stripDialogueTags(dialogueMatch[1] || ""),
         } : pastedOfficialMediaTagMatch(node, text, cursor)
             || candidates.find((candidate) => text.slice(cursor, cursor + candidate.raw.length).toLocaleLowerCase() === candidate.raw.toLocaleLowerCase());
         if (!match) {
@@ -4837,7 +4898,7 @@ function renderEditorFromNode(node, force = false) {
     const live = mentionOptions(node);
     for (const part of doc.parts) {
         if (part?.type === "dialogue") {
-            appendDialogueBlock(editor, String(part.text || ""));
+            appendDialogueBlock(editor, stripDialogueTags(part.text || ""));
             continue;
         }
         if (part?.type !== "mention") {
@@ -6614,7 +6675,6 @@ function syncFinalUpscaleWidgets(node, { adjustHeight = true } = {}) {
     const repairOnly = secondPass && upscaleMode.includes("仅采样修复");
     const scaleByFactor = secondPass && !targetSize && !repairOnly;
     const windowSettings = secondPass || repairActive;
-    const advancedWindowSettings = advanced && windowSettings;
     const changed = [
         setConditionalWidgetVisible(node, getWidget(node, "show_advanced_settings"), compact, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "refiner_lora"), compact && secondPass, { adjustHeight }),
@@ -6635,8 +6695,10 @@ function syncFinalUpscaleWidgets(node, { adjustHeight = true } = {}) {
         setConditionalWidgetVisible(node, getWidget(node, "tile_height"), secondPass && tiled && advanced, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "tile_overlap"), secondPass && tiled && advanced, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "tile_fade"), secondPass && tiled && advanced, { adjustHeight }),
-        setConditionalWidgetVisible(node, getWidget(node, "max_window_frames"), advancedWindowSettings, { adjustHeight }),
-        setConditionalWidgetVisible(node, getWidget(node, "window_overlap_frames"), advancedWindowSettings, { adjustHeight }),
+        // 分窗参数只服务于 RelayVSR 整片放大；关闭 RelayVSR 时三格一起收起。
+        setConditionalWidgetVisible(node, getWidget(node, "max_window_frames"), relayOn, { adjustHeight }),
+        setConditionalWidgetVisible(node, getWidget(node, "window_memory_mb"), relayOn, { adjustHeight }),
+        setConditionalWidgetVisible(node, getWidget(node, "window_overlap_frames"), relayOn, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "sample_preview"), secondPass && advanced, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "preview_interval"), secondPass && previewOn && advanced, { adjustHeight }),
         setConditionalWidgetVisible(node, getWidget(node, "relay_vsr_enabled"), true, { adjustHeight }),
@@ -6794,6 +6856,52 @@ function installFinalUpscaleNode(nodeType, nodeData) {
     nodeType.prototype.__h3FinalUpscaleNodeInstalled = true;
     if (packed) nodeType.prototype.__h3FinalUpscalePackedNodeInstalled = true;
     if (combined) nodeType.prototype.__h3FinalSequenceUpscaleNodeInstalled = true;
+    // Archives saved before the window budget widget kept max_window_frames and
+    // window_overlap_frames between the exposure lock and the preview switch; they
+    // now follow relay_lock_source_exposure. Remap the positional archive before
+    // ComfyUI applies it, so the new widget keeps its declared default.
+    const migrateWindowWidgetValues = (node, info) => {
+        const values = info?.widgets_values;
+        if (!Array.isArray(values)) return false;
+        const widgets = h3SerializableWidgets(node);
+        const names = widgets.map((widget) => String(widget?.name || ""));
+        const overlapAt = names.indexOf("window_overlap_frames");
+        const sampleAt = names.indexOf("sample_preview");
+        if (overlapAt < 0 || sampleAt < 0) return false;
+        // Only the pre-window-budget layout is one widget shorter and carries the
+        // numeric frame cap where sample_preview's combo now lives.
+        if (values.length !== names.length - 1 || typeof values[sampleAt] === "string") return false;
+        const legacyNames = names.filter((name) => name !== "window_memory_mb");
+        legacyNames.splice(legacyNames.indexOf("window_overlap_frames"), 1);
+        legacyNames.splice(legacyNames.indexOf("max_window_frames"), 1);
+        legacyNames.splice(legacyNames.indexOf("sample_preview"), 0, "max_window_frames", "window_overlap_frames");
+        if (legacyNames.length !== values.length) return false;
+        info.widgets_values = names.map((name, index) => {
+            const legacyIndex = legacyNames.indexOf(name);
+            return legacyIndex >= 0 ? values[legacyIndex] : widgets[index].value;
+        });
+        return true;
+    };
+    // 24 是旧的固定默认值，每侧只给 12 帧上下文，低于 RelayVSR 每 15 帧一个
+    // 关键帧的间隔。把恰好等于旧默认的存档升级成当前默认（30）。
+    const upgradeWindowOverlapDefault = (node, info) => {
+        const values = info?.widgets_values;
+        if (!Array.isArray(values)) return false;
+        const widgets = h3SerializableWidgets(node);
+        if (values.length !== widgets.length) return false;
+        const index = widgets.findIndex((widget) => String(widget?.name || "") === "window_overlap_frames");
+        if (index < 0 || values[index] !== 24) return false;
+        const current = Number(widgets[index].value);
+        if (!Number.isFinite(current) || current === 24) return false;
+        const next = values.slice();
+        next[index] = current;
+        info.widgets_values = next;
+        const named = info.widgets_values_named;
+        if (named && typeof named === "object" && !Array.isArray(named) && "window_overlap_frames" in named) {
+            named.window_overlap_frames = current;
+        }
+        return true;
+    };
     const setup = (node, adjustHeight = true) => {
         if (!node) return;
         const localized = localizeFinalUpscaleWidgets(node);
@@ -6828,6 +6936,12 @@ function installFinalUpscaleNode(nodeType, nodeData) {
             if (Number.isFinite(height) && height > 0) this.setSize?.([width, height]);
         }
         return result;
+    };
+    const originalConfigureMethod = nodeType.prototype.configure;
+    nodeType.prototype.configure = function configureH3FinalUpscale(info) {
+        migrateWindowWidgetValues(this, info);
+        upgradeWindowOverlapDefault(this, info);
+        return originalConfigureMethod?.apply(this, arguments);
     };
     const originalConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function onConfigureH3FinalUpscale(info) {
@@ -10595,6 +10709,8 @@ function installSequenceStagePreviewWidget(node) {
 }
 
 const SEQUENCE_VIDEO_PREVIEW_EVENT = "aicg3d_sequence_video_preview";
+/* 上一轮跑出来的分段视频（output 里的持久文件），重开工作流后据此恢复预览。 */
+const SEQUENCE_VIDEO_PROP = "aicg3d_h3_sequence_segment_video";
 const SEQUENCE_SAMPLING_IMAGE_PREFIX = "data" + ":" + "image" + "/" + "jpeg" + ";base64,";
 const SEQUENCE_SAMPLING_PREVIEW_EVENT = "aicg3d_sequence_sampling_preview";
 const SEQUENCE_CLEANUP_PROMPT_EVENT = "aicg3d_sequence_cleanup_prompt";
@@ -10617,6 +10733,29 @@ function setSequenceStageTitle(node, text) {
     if (!target?.title || !next || target.title.textContent === next) return false;
     target.title.textContent = next;
     return true;
+}
+
+/* 分段视频是留在 output 里的。把 /view 引用记进节点属性，重开工作流时就能把
+   已经跑好的段落重新挂回预览卡片——temp 里的预览副本会被启动清理掉，不能指望它。 */
+function rememberSequenceSegmentVideo(node, video) {
+    if (!node || !video?.filename) return false;
+    node.properties = node.properties || {};
+    const previous = node.properties[SEQUENCE_VIDEO_PROP];
+    if (previous && previous.filename === video.filename && previous.subfolder === video.subfolder) {
+        return false;
+    }
+    node.properties[SEQUENCE_VIDEO_PROP] = {
+        filename: String(video.filename),
+        subfolder: String(video.subfolder || ""),
+        type: String(video.type || "output"),
+    };
+    return true;
+}
+
+function restoreSequenceSegmentVideo(node) {
+    const saved = node?.properties?.[SEQUENCE_VIDEO_PROP];
+    if (!saved?.filename) return false;
+    return setSequenceStagePreview(node, "final", saved);
 }
 
 async function showNextSequenceCleanupPrompt() {
@@ -10721,6 +10860,10 @@ function installSequenceStageVideoPreviewListener() {
         const detail = event?.detail;
         const node = renderProgressNodeFor(detail?.node_id);
         if (!node || !isSequenceSegmentNode(node)) return;
+        if (String(detail?.kind || "") === "final" && detail?.video?.persistent_view) {
+            rememberSequenceSegmentVideo(node, detail.video.persistent_view);
+            sequenceGeneratedSegmentIds.add(`${sequenceGraphScope(node.graph || app.graph)}|${node.id}`);
+        }
         setSequenceStagePreview(node, String(detail?.kind || ""), detail?.video);
     });
     api.addEventListener(SEQUENCE_SAMPLING_PREVIEW_EVENT, (event) => {
@@ -10753,7 +10896,7 @@ function installSequenceActionRow(node) {
     }
     const row = document.createElement("div");
     row.className = "h3-sequence-actions";
-    row.style.cssText = "position:relative;z-index:10;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-template-rows:26px;align-content:center;align-items:center;gap:4px;width:100%;height:32px;min-height:32px;max-height:32px;box-sizing:border-box;padding:3px 5px;pointer-events:auto;";
+    row.style.cssText = "position:relative;z-index:10;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:26px;align-content:center;align-items:center;gap:4px;width:100%;height:32px;min-height:32px;max-height:32px;box-sizing:border-box;padding:3px 5px;pointer-events:auto;";
     row.addEventListener("pointerdown", (event) => event.stopPropagation());
     const makeButton = (label, tone, handler) => {
         const button = document.createElement("button");
@@ -10776,9 +10919,11 @@ function installSequenceActionRow(node) {
     refreshSequenceNextButton(node);
     refreshSequenceMissingMediaIndicator(node);
     makeButton("删除这一段", "danger", () => deleteSequenceSegment(node));
-    node.__h3SequenceDrawButton = makeButton("抽卡时段", "primary", () => startSequenceDraw(node));
+    node.__h3SequenceDrawButton = makeButton(SEQUENCE_DRAW_LABEL, "primary", () => startSequenceDraw(node));
+    node.__h3SequenceChainButton = makeButton(SEQUENCE_CHAIN_LABEL, "primary", () => startSequenceChainDraw(node));
     node.__h3SequenceStopButton = makeButton("停止抽卡", "danger", () => stopSequenceDraw(node));
     node.__h3SequenceDrawButton.title = "只重复生成当前段落；其他段落保持最后一次结果";
+    node.__h3SequenceChainButton.title = "从当前段落开始一路抽到最后一段；在最后一段点它就只抽这一段";
     node.__h3SequenceStopButton.title = "停止当前段落的连续抽卡，保留已完成结果";
     refreshSequenceDrawButtons(node);
     let domWidget = null;
@@ -10905,7 +11050,16 @@ function installSequenceSegmentNode(nodeType, nodeData) {
     const originalConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function onConfigureH3Sequence(info) {
         const result = originalConfigure?.apply(this, arguments);
+        repairPromptDialogueTags(this);
         setup(this);
+        /* 重开工作流时把上一轮跑好的段落视频挂回预览卡片；文件在 output 里，
+           重启后依然能播。 */
+        setTimeout(() => {
+            if (restoreSequenceSegmentVideo(this)) {
+                this.setDirtyCanvas?.(true, true);
+                app.graph?.setDirtyCanvas?.(true, true);
+            }
+        }, 0);
         return result;
     };
     const originalResize = nodeType.prototype.onResize;
@@ -15199,14 +15353,60 @@ function sequenceRandomSeed() {
 function refreshSequenceDrawButtons(node) {
     const session = node?.__h3DrawSession;
     const draw = node?.__h3SequenceDrawButton;
+    const chain = node?.__h3SequenceChainButton;
     const stop = node?.__h3SequenceStopButton;
-    if (!draw || !stop) return;
+    if (!draw || !chain || !stop) return;
     const active = Boolean(session?.active);
-    draw.textContent = active && session?.running ? "抽卡中" : "抽卡时段";
-    draw.disabled = active;
+    const chainSession = Boolean(active && session?.chain);
+    /* 整条段落链正在跑（或另一个节点的接续抽卡正在跑）时，「抽卡此段」压灰：
+       这时点它只是把正在跑的这一段再排一次队，画面不会变。等整链跑完再放开。 */
+    const drawBlocked = active || sequenceChainRunVisible || sequenceChainDrawActive();
+    /* 「抽卡并接续」只在本次提交还没排进去的瞬间压灰。别的段落正在接续时它照样能点：
+       点谁就从谁那一段重来，正在跑的那一轮会先被打断。 */
+    const chainBlocked = Boolean(session?.retryTimer);
+    draw.textContent = active && !chainSession ? SEQUENCE_DRAW_RUNNING_LABEL : SEQUENCE_DRAW_LABEL;
+    chain.textContent = chainSession && active ? SEQUENCE_CHAIN_RUNNING_LABEL : SEQUENCE_CHAIN_LABEL;
+    draw.disabled = drawBlocked;
+    chain.disabled = chainBlocked;
     stop.disabled = !active;
-    draw.style.opacity = active ? ".55" : "1";
+    draw.style.opacity = drawBlocked ? ".55" : "1";
+    chain.style.opacity = chainBlocked ? ".55" : "1";
     stop.style.opacity = active ? "1" : ".55";
+}
+
+/* 只认「还挂在节点上的活动接续会话」。抽卡会话可能因为节点被删、图被换、
+   事件漏收而残留在 Map 里，一旦按 Map 判活就会永久压灰所有接续按钮。 */
+function sequenceChainDrawActive() {
+    for (const node of sequenceSegmentNodes()) {
+        const session = node?.__h3DrawSession;
+        if (session?.active && session.chain) return true;
+    }
+    return false;
+}
+
+function refreshSequenceDrawButtonsAll() {
+    for (const node of sequenceSegmentNodes()) refreshSequenceDrawButtons(node);
+}
+
+function setSequenceChainRun(active) {
+    const next = Boolean(active);
+    if (sequenceChainRunVisible === next) return;
+    sequenceChainRunVisible = next;
+    refreshSequenceDrawButtonsAll();
+}
+
+/* 从这一段往后还没被跳过（永不执行 / 绕过）的段落，含自己。最后一段只返回它自己。 */
+function sequenceRemainingChain(node) {
+    const pool = sequenceSegmentNodes(node?.graph || app.graph);
+    const nodes = [];
+    const seen = new Set();
+    let current = node;
+    while (current && !seen.has(current)) {
+        seen.add(current);
+        if (!sequenceNodeExcludedFromExecution(current)) nodes.push(current);
+        current = nextSequenceSegmentNode(current, pool);
+    }
+    return nodes;
 }
 
 function finishSequenceDrawSession(node, detail = "") {
@@ -15215,51 +15415,171 @@ function finishSequenceDrawSession(node, detail = "") {
     if (node) {
         node.__h3DrawSession = null;
         sequenceDrawSessions.delete(String(node.id));
-        refreshSequenceDrawButtons(node);
+        sequenceDrawTargetNodes.delete(String(node.id));
+        refreshSequenceDrawButtonsAll();
     }
     if (detail) toast(detail, "ok");
 }
 
+/* 按会话本身收尾：接续会话会跟着执行进度换段落，只有它现在挂的那个节点才是
+   真正要清掉的那个。 */
+function finishSequenceSession(session, detail = "") {
+    const owner = sequenceSessionOwner(session);
+    if (owner) return finishSequenceDrawSession(owner, detail);
+    if (session?.retryTimer) clearTimeout(session.retryTimer);
+    if (detail) toast(detail, "ok");
+    return true;
+}
+
+/* 接续抽卡在跑的时候，把会话挪到「正在跑的那一段」上：标题和停止按钮跟着走，
+   用户能看出现在是第几段在抽。挪动只换归属节点，不改会话本身。 */
+function moveSequenceChainSession(session, targetNode) {
+    if (!session?.active || !isSequenceSegmentNode(targetNode)) return false;
+    const owner = sequenceSessionOwner(session);
+    if (owner === targetNode) return false;
+    if (owner) {
+        owner.__h3DrawSession = null;
+        sequenceDrawSessions.delete(String(owner.id));
+    }
+    session.currentNodeId = String(targetNode.id);
+    targetNode.__h3DrawSession = session;
+    sequenceDrawSessions.set(String(targetNode.id), session);
+    refreshSequenceDrawButtonsAll();
+    return true;
+}
+
+/* 会话当前挂在哪个段落节点上。会话可能跟着执行进度换过段落，不能只看闭包里的那个。 */
+function sequenceSessionOwner(session) {
+    if (!session?.active) return null;
+    for (const node of sequenceSegmentNodes()) {
+        if (node?.__h3DrawSession === session) return node;
+    }
+    return null;
+}
+
+/* 正在跑的那一段是不是这条接续会话里的段落。 */
+function sequenceChainSessionForNode(node) {
+    if (!isSequenceSegmentNode(node)) return null;
+    for (const item of sequenceSegmentNodes()) {
+        const session = item?.__h3DrawSession;
+        if (!session?.active || !session.chain) continue;
+        if ((session.chainNodes || []).includes(node)) return session;
+    }
+    return null;
+}
+
+/* 目标段落这次提交要用后端缓存顶替「上一段」的位置，把更早的段落从依赖里摘掉：
+   单段抽卡只跑这一段，接续抽卡只跑这一段往后，都不会把前半条链重新跑一遍。 */
+function sequenceDrawTargetDescriptor(node) {
+    const effective = sequenceEffectiveChain(node);
+    const activeIndex = effective.nodes.indexOf(node);
+    const previousNode = activeIndex > 0 ? effective.nodes[activeIndex - 1] : null;
+    const root = effective.nodes[0] || sequenceChainRoot(node);
+    return {
+        scope: sequenceGraphScope(node.graph || app.graph),
+        chainKey: String(root?.id || ""),
+        index: sequenceSegmentOrdinal(node),
+        previousIndex: previousNode ? sequenceSegmentOrdinal(previousNode) : 0,
+        previousNodeId: previousNode ? String(previousNode.id) : "",
+    };
+}
+
+/* 上一段这次进程里跑过，后端才存着它的结果，才能用缓存顶替连线。 */
+function sequencePreviousSegmentGenerated(node) {
+    const previousNode = previousSequenceSegment(node);
+    if (!previousNode) return false;
+    return sequenceGeneratedSegmentIds.has(`${sequenceGraphScope(node.graph || app.graph)}|${previousNode.id}`);
+}
+
 async function queueSequenceDrawOnce(node, session) {
-    if (!session?.active || session.stopRequested || node.__h3DrawSession !== session) return;
+    if (!session?.active || session.stopRequested || !sequenceSessionOwner(session)) return;
     if (app.processingQueue) {
         if (session.retryTimer) clearTimeout(session.retryTimer);
         session.retryTimer = setTimeout(() => queueSequenceDrawOnce(node, session), 650);
         return;
     }
     session.queued = true;
+    session.queuedAt = Date.now();
     session.running = false;
     session.promptId = null;
     setWidgetValue(node, "seed", sequenceRandomSeed());
     node.graph?.change?.();
     refreshSequenceDrawButtons(node);
     let accepted = false;
-    const graph = node.graph || app.graph;
-    const effective = sequenceEffectiveChain(node);
-    const activeIndex = effective.nodes.indexOf(node);
-    const previousNode = activeIndex > 0 ? effective.nodes[activeIndex - 1] : null;
-    const root = effective.nodes[0] || sequenceChainRoot(node);
-    sequenceDrawTargetNodes.set(String(node.id), {
-        scope: sequenceGraphScope(graph),
-        chainKey: String(root?.id || ""),
-        index: sequenceSegmentOrdinal(node),
-        previousIndex: previousNode ? sequenceSegmentOrdinal(previousNode) : 0,
-        previousNodeId: previousNode ? String(previousNode.id) : "",
-    });
+    if (sequencePreviousSegmentGenerated(node)) {
+        sequenceDrawTargetNodes.set(String(node.id), sequenceDrawTargetDescriptor(node));
+    }
+    sequenceDrawSubmitDepth += 1;
     try {
         accepted = await app.queuePrompt(0, 1, { queueNodeIds: [String(node.id)] });
     } catch (error) {
         console.error("[AICG3D] 单段抽卡提交失败", error);
+        sequenceDrawTargetNodes.delete(String(node.id));
         finishSequenceDrawSession(node, `第 ${sequenceSegmentOrdinal(node)} 段抽卡提交失败`);
         toast(String(error?.message || error || "抽卡提交失败"), "error");
         return;
     } finally {
-        sequenceDrawTargetNodes.delete(String(node.id));
+        sequenceDrawSubmitDepth -= 1;
     }
-    if (node.__h3DrawSession !== session || !session.active) return;
-    if (accepted === false) {
-        session.queued = false;
-        if (!session.stopRequested) session.retryTimer = setTimeout(() => queueSequenceDrawOnce(node, session), 650);
+    /* 目标要留到这一轮真的开跑：提交被 app 自己的队列推后时，graphToPrompt 发生在
+       这行之后，提前撤掉目标会让那次提交退回成「从第 1 段跑整条链」。
+       execution_start 认领会话时再撤（见 installSequenceDrawEvents）。 */
+    if (!session.active || !sequenceSessionOwner(session)) return;
+    /* queuePrompt 返回 false 有两种意思：任务进了它自己的提交队列（processingQueue
+       这时是 true，等 execution_start 认领就行），或者这次提交直接失败了。 */
+    if (accepted === false && !app.processingQueue) {
+        sequenceDrawTargetNodes.delete(String(node.id));
+        finishSequenceDrawSession(node, `第 ${sequenceSegmentOrdinal(node)} 段抽卡没能提交`);
+        toast("抽卡没能提交，请查看 ComfyUI 的报错", "error");
+    }
+}
+
+/* 接续抽卡：把「当前段 → 最后一段」整条链一次排进去。前面已经跑过的那几段不重跑，
+   直接读后端缓存顶上，所以实际重抽的就是当前段往后。 */
+async function queueSequenceChainDrawOnce(node, session) {
+    if (!session?.active || session.stopRequested || !sequenceSessionOwner(session)) return;
+    if (app.processingQueue) {
+        if (session.retryTimer) clearTimeout(session.retryTimer);
+        session.retryTimer = setTimeout(() => queueSequenceChainDrawOnce(node, session), 650);
+        return;
+    }
+    const chainNodes = (session.chainNodes || []).filter((item) => isSequenceSegmentNode(item));
+    if (!chainNodes.length) {
+        finishSequenceDrawSession(node, "没有可接续的后续段落");
+        return;
+    }
+    session.queued = true;
+    session.queuedAt = Date.now();
+    session.running = false;
+    session.promptId = null;
+    for (const item of chainNodes) setWidgetValue(item, "seed", sequenceRandomSeed());
+    node.graph?.change?.();
+    refreshSequenceDrawButtonsAll();
+    /* 只对点击的这一段摘掉「上一段」依赖，改成读后端段落缓存：它后面几段仍按真实
+       连线依次衔接。不摘的话 ComfyUI 会把前半条链当依赖一起拉起来重跑。
+       上一段这次进程里没跑过（刚重启）就没有缓存可读，保留真实连线让 ComfyUI 自己补跑。 */
+    if (sequencePreviousSegmentGenerated(node)) {
+        sequenceDrawTargetNodes.set(String(node.id), sequenceDrawTargetDescriptor(node));
+    }
+    let accepted = false;
+    sequenceDrawSubmitDepth += 1;
+    try {
+        accepted = await app.queuePrompt(0, 1, {
+            queueNodeIds: chainNodes.map((item) => String(item.id)),
+        });
+    } catch (error) {
+        console.error("[AICG3D] 接续抽卡提交失败", error);
+        sequenceDrawTargetNodes.delete(String(node.id));
+        finishSequenceDrawSession(node, "接续抽卡提交失败");
+        toast(String(error?.message || error || "接续抽卡提交失败"), "error");
+        return;
+    } finally {
+        sequenceDrawSubmitDepth -= 1;
+    }
+    if (accepted === false && !app.processingQueue) {
+        sequenceDrawTargetNodes.delete(String(node.id));
+        finishSequenceDrawSession(node, "接续抽卡没能提交");
+        toast("接续抽卡没能提交，请查看 ComfyUI 的报错", "error");
     }
 }
 
@@ -15269,10 +15589,21 @@ function startSequenceDraw(node) {
         toast("这一段正在抽卡，先点“停止抽卡”再重新开始", "warn");
         return false;
     }
-    const session = { active: true, queued: false, running: false, stopRequested: false, promptId: null, retryTimer: null };
+    if (sequenceChainRunVisible) {
+        toast("整条段落链正在生成，等它跑完再抽卡；也可以点“抽卡并接续”从这段接着抽", "warn");
+        return false;
+    }
+    if (sequenceChainDrawActive()) {
+        toast("接续抽卡正在进行，先点“停止抽卡”再单独抽这一段", "warn");
+        return false;
+    }
+    const session = {
+        active: true, queued: false, running: false, stopRequested: false,
+        promptId: null, retryTimer: null, chain: false,
+    };
     node.__h3DrawSession = session;
     sequenceDrawSessions.set(String(node.id), session);
-    refreshSequenceDrawButtons(node);
+    refreshSequenceDrawButtonsAll();
     toast(`开始抽卡第 ${sequenceSegmentOrdinal(node)} 段；本次只抽一次，其他段落保持不变`, "ok");
     queueSequenceDrawOnce(node, session).catch((error) => {
         console.error("[AICG3D] 抽卡循环异常", error);
@@ -15281,52 +15612,238 @@ function startSequenceDraw(node) {
     return true;
 }
 
+/* 抽卡并接续：从这一段一路重抽到最后一段。正在跑的那一轮必须先打断，否则新任务
+   只能排在它后面，用户点完得等整条链跑完才轮到这一段。 */
+function startSequenceChainDraw(node) {
+    if (!isSequenceSegmentNode(node)) return false;
+    if (node.__h3DrawSession?.retryTimer) {
+        toast("这一段正在排队抽卡，等一下再点“抽卡并接续”", "warn");
+        return false;
+    }
+    const chainNodes = sequenceRemainingChain(node);
+    if (!chainNodes.length) {
+        toast("这一段没有可接续的后续段落", "warn");
+        return false;
+    }
+    /* 旧的抽卡循环全停掉：它和新这一轮会抢同一批段落。 */
+    for (const item of sequenceSegmentNodes()) {
+        if (item?.__h3DrawSession) finishSequenceDrawSession(item);
+    }
+    const session = {
+        active: true, queued: false, running: false, stopRequested: false,
+        promptId: null, retryTimer: null, chain: true, chainNodes,
+    };
+    node.__h3DrawSession = session;
+    sequenceDrawSessions.set(String(node.id), session);
+    refreshSequenceDrawButtonsAll();
+    /* 上一段这次进程里还没跑过就没有缓存可接，只能连它一起重来；说清楚，
+       免得用户以为「接续」是从这一段开始、结果看到前面也在跑。 */
+    const firstNode = chainNodes[0];
+    const previousReady = !previousSequenceSegment(firstNode)
+        || sequencePreviousSegmentGenerated(firstNode);
+    toast(
+        chainNodes.length > 1
+            ? `从第 ${sequenceSegmentOrdinal(node)} 段开始接续抽卡，一直到第 ${sequenceSegmentOrdinal(chainNodes[chainNodes.length - 1])} 段`
+            : `只抽第 ${sequenceSegmentOrdinal(node)} 段（它已经是最后一段）`,
+        "ok",
+    );
+    if (!previousReady) {
+        toast("第 " + (sequenceSegmentOrdinal(node) - 1)
+            + " 段这次还没跑过，没有可接的缓存，会先把它一起跑一遍", "warn");
+    }
+    (async () => {
+        /* 打断要等到当前这一步采样收尾，可能要等几十秒；先告诉用户点到了。 */
+        if (sequenceRunInFlight()) toast("正在打断当前这一轮，随后从这一段接着抽", "warn");
+        await interruptSequenceRun();
+        if (!session.active || session.stopRequested) return;
+        await queueSequenceChainDrawOnce(node, session);
+    })().catch((error) => {
+        console.error("[AICG3D] 接续抽卡异常", error);
+        finishSequenceSession(session, "接续抽卡已停止");
+    });
+    return true;
+}
+
+function waitSequenceRunStop(timeout = 2500) {
+    return new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            api.removeEventListener("execution_success", done);
+            api.removeEventListener("execution_error", done);
+            api.removeEventListener("execution_interrupted", done);
+            resolve();
+        };
+        const timer = setTimeout(done, timeout);
+        api.addEventListener("execution_success", done);
+        api.addEventListener("execution_error", done);
+        api.addEventListener("execution_interrupted", done);
+    });
+}
+
+/* 当前这一轮是否真的在跑（不管是整链「运行」、抽卡、还是别的页面提交的）。 */
+function sequenceRunInFlight() {
+    if (sequenceRunningPromptId) return true;
+    for (const node of sequenceSegmentNodes()) {
+        const session = node?.__h3DrawSession;
+        if (session?.active && (session.running || session.queued)) return true;
+    }
+    return sequenceChainRunVisible;
+}
+
+/* 服务端权威的在跑 prompt id。刷新页面或漏收 execution_start 时，本地不知道旧任务
+   的 id，定向打断就会被服务端静默跳过，新任务白等一整轮。 */
+async function sequenceRunningPromptIdFromServer() {
+    const response = await api.fetchApi("/queue");
+    if (!response?.ok) return "";
+    const info = await response.json();
+    const running = Array.isArray(info?.queue_running) ? info.queue_running : [];
+    const head = running[running.length - 1];
+    return head && head.length > 1 ? String(head[1] || "") : "";
+}
+
+/* 单步采样要几十秒，中断只在步边界生效：必须等旧任务真的退出去再提交，
+   否则新任务排在它后面，等于又白等一轮。 */
+async function waitSequenceServerIdle(deadline) {
+    while (Date.now() < deadline) {
+        try {
+            if (!(await sequenceRunningPromptIdFromServer())) return true;
+        } catch (error) {
+            console.error("[AICG3D] 查询正在跑的生成失败", error);
+            return false;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    return false;
+}
+
+/* 打断正在跑的这一轮，并等它真的停下来。用 prompt_id 定向打断：ComfyUI 只在
+   id 确实还在跑时才置中断标志。 */
+async function interruptSequenceRun() {
+    const startedAt = Date.now();
+    let promptId = sequenceRunningPromptId;
+    if (!promptId && sequenceRunInFlight()) {
+        try {
+            promptId = await sequenceRunningPromptIdFromServer();
+        } catch (error) {
+            console.error("[AICG3D] 查询正在跑的生成失败", error);
+        }
+    }
+    if (!promptId) {
+        if (!sequenceRunInFlight()) return false;
+        /* 不知道旧任务的 id 就只能全局打断。 */
+        try {
+            await api.interrupt();
+        } catch (error) {
+            console.error("[AICG3D] 打断当前生成失败", error);
+        }
+    } else {
+        try {
+            await api.interrupt(promptId);
+        } catch (error) {
+            console.error("[AICG3D] 打断当前生成失败", error);
+        }
+    }
+    /* 先等本页能收到的那条结束事件，再以服务端队列为准兜底。 */
+    await waitSequenceRunStop(6000);
+    await waitSequenceServerIdle(startedAt + 150000);
+    sequenceRunningPromptId = "";
+    setSequenceChainRun(false);
+    return true;
+}
+
 function stopSequenceDraw(node, { interrupt = true, silent = false } = {}) {
-    const session = node?.__h3DrawSession;
+    /* 接续会话可能已经跟着进度挪到后面的段落上，按会话本身找它现在挂在哪。 */
+    const session = node?.__h3DrawSession || sequenceChainSessionForNode(node);
     if (!session) return false;
+    const owner = sequenceSessionOwner(session) || node;
     session.stopRequested = true;
     if (session.retryTimer) {
         clearTimeout(session.retryTimer);
         session.retryTimer = null;
     }
     if (!session.running) {
-        finishSequenceDrawSession(node, silent ? "" : "已停止抽卡，当前段保留最后一次结果");
+        finishSequenceDrawSession(owner, silent ? "" : "已停止抽卡，当前段保留最后一次结果");
         return true;
     }
-    refreshSequenceDrawButtons(node);
-    if (interrupt && session.promptId) api.interrupt(session.promptId).catch(() => {});
+    refreshSequenceDrawButtonsAll();
+    if (interrupt) {
+        if (session.promptId) api.interrupt(session.promptId).catch(() => {});
+        else if (sequenceRunningPromptId) api.interrupt(sequenceRunningPromptId).catch(() => {});
+    }
     if (!silent) toast("正在停止当前抽卡，保留已经完成的结果", "warn");
     return true;
 }
+/* 刚提交、还没等到自己那一轮 execution_start 的会话。刚打断的旧那一轮的结束事件、
+   以及队列清空广播，都会落在这段空档里；拿它们当「这轮结束」会把新会话当场掐掉。 */
+function sequenceSessionClaimPending(session) {
+    return Boolean(session?.active && session.queued && !session.promptId
+        && Date.now() - Number(session.queuedAt || 0) < 15000);
+}
+
 function installSequenceDrawEvents() {
     if (sequenceDrawEventsInstalled) return;
     sequenceDrawEventsInstalled = true;
     api.addEventListener("execution_start", (event) => {
         const promptId = String(event?.detail?.prompt_id || "");
+        sequenceRunningPromptId = promptId;
+        let claimedByDraw = false;
         for (const node of app.graph?._nodes || []) {
             const session = node?.__h3DrawSession;
             if (!session?.active || !session.queued || session.running) continue;
             session.queued = false;
             session.running = true;
             session.promptId = promptId || null;
+            /* 这一轮已经开始跑，目标已经写进它的提示词了，可以撤掉。 */
+            sequenceDrawTargetNodes.delete(String(node.id));
+            claimedByDraw = true;
             refreshSequenceDrawButtons(node);
         }
         if (sequenceCombineInFlight && !sequenceCombinePromptId) sequenceCombinePromptId = promptId || null;
+        /* 抽卡自己提交的任务已经被上面的 session 认领，不能再当成「整链在跑」把按钮压灰。 */
+        if (!claimedByDraw) noteSequenceChainRunStart(promptId);
+    });
+    /* 段落级进度：接续抽卡一段段往下跑，会话要跟着挪到正在跑的那一段上。
+       只认「本会话那一轮」的进度：打断旧轮时旧任务的 executing 事件还在飞，
+       拿它迁移会把还没提交的新会话挪走。 */
+    api.addEventListener("executing", (event) => {
+        const promptId = String(event?.detail?.prompt_id || "");
+        const nodeId = String(event?.detail?.node ?? "");
+        if (!promptId || !nodeId) return;
+        const node = (event?.detail?.display_node != null
+            ? renderProgressNodeFor(event.detail.display_node)
+            : null) || renderProgressNodeFor(nodeId);
+        if (!isSequenceSegmentNode(node)) return;
+        const session = sequenceChainSessionForNode(node);
+        if (!session || !session.running || session.promptId !== promptId) return;
+        moveSequenceChainSession(session, node);
     });
     api.addEventListener("execution_success", (event) => {
         const promptId = String(event?.detail?.prompt_id || "");
         for (const node of [...(app.graph?._nodes || [])]) {
             const session = node?.__h3DrawSession;
-            if (!session?.running) continue;
+            if (!session?.active) continue;
+            /* 排队中被丢掉（打断 / 换图 / 事件漏收）的会话不会再等到 execution_start，
+               这一轮既然已经结束，就把它一起收掉，别让它把按钮永久压在「接续中」。
+               但刚提交、正等着自己那一轮开跑的会话要留着：这里收到的可能是被我们
+               打断的旧那一轮的结束事件。 */
+            if (session.queued && !session.running && sequenceSessionClaimPending(session)) continue;
+            if (!session.running && !session.queued) continue;
             if (session.promptId && promptId && session.promptId !== promptId) continue;
             session.running = false;
             session.queued = false;
             session.promptId = null;
-            finishSequenceDrawSession(
-                node,
+            /* 接续会话可能已经跟着执行进度挪到后面的段落上，提示以它现在挂的那段为准。 */
+            const owner = sequenceSessionOwner(session) || node;
+            finishSequenceSession(
+                session,
                 session.stopRequested
                     ? "已停止抽卡；满意后点“确认合成”"
-                    : `第 ${sequenceSegmentOrdinal(node)} 段抽卡完成，满意后点“确认合成”`,
+                    : session.chain
+                        ? `第 ${sequenceSegmentOrdinal(owner)} 段起的接续抽卡完成，满意后点“确认合成”`
+                        : `第 ${sequenceSegmentOrdinal(owner)} 段抽卡完成，满意后点“确认合成”`,
             );
         }
         if (sequenceCombineInFlight && (!sequenceCombinePromptId || !promptId || sequenceCombinePromptId === promptId)) {
@@ -15335,6 +15852,8 @@ function installSequenceDrawEvents() {
             for (const node of app.graph?._nodes || []) refreshFinalSequenceComposeControls(node);
             toast("最终拼接完成，其他段落没有重新生成", "ok");
         }
+        noteSequenceChainRunEnd(promptId);
+        if (!promptId || sequenceRunningPromptId === promptId) sequenceRunningPromptId = "";
         scheduleNextSequenceCleanupPrompt();
     });
     const fail = (event, interrupted) => {
@@ -15347,8 +15866,9 @@ function installSequenceDrawEvents() {
         for (const node of [...(app.graph?._nodes || [])]) {
             const session = node?.__h3DrawSession;
             if (!session?.running && !session?.queued) continue;
+            if (session.queued && !session.running && sequenceSessionClaimPending(session)) continue;
             if (session.promptId && promptId && session.promptId !== promptId) continue;
-            finishSequenceDrawSession(node, interrupted ? "抽卡已停止" : "抽卡失败，请查看 ComfyUI 错误信息");
+            finishSequenceSession(session, interrupted ? "抽卡已停止" : "抽卡失败，请查看 ComfyUI 错误信息");
         }
         if (sequenceCombineInFlight) {
             sequenceCombineInFlight = false;
@@ -15356,14 +15876,77 @@ function installSequenceDrawEvents() {
             for (const node of app.graph?._nodes || []) refreshFinalSequenceComposeControls(node);
             toast(interrupted ? "最终合成已中断" : "最终合成失败，保留抽卡缓存，可直接重试", interrupted ? "warn" : "error");
         }
+        noteSequenceChainRunEnd(promptId);
+        if (!promptId || sequenceRunningPromptId === promptId) sequenceRunningPromptId = "";
     };
     api.addEventListener("execution_error", (event) => fail(event, false));
     api.addEventListener("execution_interrupted", (event) => fail(event, true));
+    /* execution_start / execution_success 都是单播，socket 重连或换标签页就会漏收，
+       会话于是永远停在「排队中 / 在跑」，接续按钮跟着永久压灰。status 事件是广播的，
+       queue_remaining 又是服务端权威值：队列彻底空了还留着活动会话，说明那一轮早结束了。
+       提交途中（submitDepth>0）和等着重试的会话不算，那时任务还没进队。 */
+    api.addEventListener("status", (event) => {
+        const remaining = event?.detail?.exec_info?.queue_remaining;
+        if (remaining == null || Number(remaining) > 0) return;
+        if (sequenceDrawSubmitDepth > 0) return;
+        let released = false;
+        for (const session of sequenceDrawSessions.values()) {
+            if (!session?.active || session.retryTimer) continue;
+            /* 还没提交的会话（正在打断旧那一轮）不归这条广播管。 */
+            if (!session.running && !session.queued) continue;
+            /* 刚提交、正等着自己那一轮开跑的会话不算：这条广播来自被我们打断的旧那一轮。 */
+            if (sequenceSessionClaimPending(session)) continue;
+            session.running = false;
+            session.queued = false;
+            finishSequenceSession(session);
+            released = true;
+        }
+        if (released && sequenceChainPromptId) {
+            sequenceChainPromptId = null;
+            setSequenceChainRun(false);
+        }
+        sequenceRunningPromptId = "";
+    });
+}
+
+/* 整链运行状态只跟「不是抽卡自己提交、也不是只拼缓存的任务」有关。 */
+function noteSequenceChainRunStart(promptId) {
+    if (!promptId || sequenceCombineInFlight) return;
+    sequenceChainPromptId = promptId;
+    setSequenceChainRun(true);
+}
+
+function noteSequenceChainRunEnd(promptId) {
+    /* 给了 prompt id 就只认它自己；没给（提交被拒）只在这次提交根本没开跑时才清，
+       免把已经在跑的那一轮状态一起清掉。 */
+    if (promptId) {
+        if (sequenceChainPromptId && sequenceChainPromptId !== promptId) return;
+    } else if (sequenceChainPromptId) {
+        return;
+    }
+    sequenceChainPromptId = null;
+    setSequenceChainRun(false);
 }
 
 function normalizePartialExecutionTargetIds(values) {
     if (!Array.isArray(values)) return [];
     return [...new Set(values.map((value) => String(value ?? "").trim()).filter(Boolean))];
+}
+
+/* 整链生成：不是抽卡自己提交的（depth 为 0），也不是「确认合成」那种只拼缓存的任务。
+   提交到开跑之间有一小段空档，这时 processingQueue 已经是 false，只靠事件来不及压住按钮。
+   手动抽卡模式下整链运行只把最后一段当目标（前面的段落靠依赖被拉起来），所以这里
+   不能要求多个目标，只要目标里出现任意一个段落节点就算整链。 */
+function markSequenceChainRunQueued(targets) {
+    if (sequenceDrawSubmitDepth > 0 || sequenceCombineInFlight) return false;
+    const segments = sequenceSegmentNodes();
+    if (!segments.length) return false;
+    if (Array.isArray(targets) && targets.length) {
+        const ids = new Set(segments.map((node) => String(node.id)));
+        if (!targets.some((id) => ids.has(String(id)))) return false;
+    }
+    setSequenceChainRun(true);
+    return true;
 }
 
 function installSequenceQueueHook() {
@@ -15399,7 +15982,19 @@ function installSequenceQueueHook() {
                 }
             }
         }
+        /* 排进队列到真正开跑之间有一小段（校验、素材扫描），这时 processingQueue 已经为 false，
+           先按「整链在跑」压灰，避免这段空档里点「抽卡此段」把任务排到整链后面。 */
+        const queuedChainRun = markSequenceChainRunQueued(explicitTargets);
 
-        return originalQueuePrompt.apply(this, args);
+        let accepted;
+        try {
+            accepted = await originalQueuePrompt.apply(this, args);
+        } catch (error) {
+            if (queuedChainRun) noteSequenceChainRunEnd("");
+            throw error;
+        }
+        /* 被拒绝（队列忙 / 校验失败）就不会有 execution_start，别把按钮一直压着。 */
+        if (queuedChainRun && accepted === false) noteSequenceChainRunEnd("");
+        return accepted;
     };
 }

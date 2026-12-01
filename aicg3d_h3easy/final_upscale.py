@@ -1,5 +1,6 @@
 # Copyright (C) 2026 AICG3D
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Modified by badwoo on 2026-11-26 for comfyui-AICG3D-enhance; see README.md.
 
 """Final-sequence-only H3 upscale and restoration node.
 
@@ -21,13 +22,27 @@ from typing import Any
 
 import torch
 
+import comfy.model_management
 import comfy.samplers
+import comfy.system_memory
 import folder_paths
 from comfy_api.latest import InputImpl, Types
 from comfy_extras import nodes_minimax_h3 as h3
 
 from aicg3d_h3easy import nodes as base
 from aicg3d_h3easy import relay_vsr
+
+# RelayVSR samples one keyframe every 15 frames inside each window, so a window
+# shorter than two intervals leaves the keyframe model with almost nothing to
+# condition the Flash decoder on. Keep windows at least three intervals long.
+WINDOW_FRAMES_MIN = 45
+# A window holds the decoded source frames and its processed output at once, both
+# float32 RGB on the CPU. The budget covers that sum, so peak memory follows the
+# window size instead of the film length.
+WINDOW_PIXEL_BYTES = 3 * 4
+# Share of free system RAM one window may hold; the rest stays for the models,
+# the video containers and the rest of the process.
+WINDOW_MEMORY_SHARE = 0.5
 
 
 class MiniMaxH3EasyFinalHighResUpscale:
@@ -230,26 +245,6 @@ class MiniMaxH3EasyFinalHighResUpscale:
                         "tooltip": "把每帧最终亮度锁定到未处理成片的对应帧，消除分窗二采造成的忽明忽暗；不改变原音轨。",
                     },
                 ),
-                "max_window_frames": (
-                    "INT",
-                    {
-                        "default": 362,
-                        "min": 39,
-                        "max": 1200,
-                        "step": 17,
-                        "tooltip": "单次 H3 时间窗口最大帧数。362 帧约 15 秒；更长的成片自动分窗。",
-                    },
-                ),
-                "window_overlap_frames": (
-                    "INT",
-                    {
-                        "default": 24,
-                        "min": 0,
-                        "max": 120,
-                        "step": 4,
-                        "tooltip": "分窗时前后窗口共享的上下文帧数。共享帧只用于上下文，不会混合到成片。",
-                    },
-                ),
                 "sample_preview": (
                     list(base.RENDER_PREVIEW_CHOICES),
                     {"default": base.RENDER_PREVIEW_OFF},
@@ -300,11 +295,14 @@ class MiniMaxH3EasyFinalHighResUpscale:
                 "relay_vsr_detail": (
                     "FLOAT",
                     {
-                        "default": 0.5,
+                        "default": 1.0,
                         "min": 0.0,
                         "max": 1.0,
                         "step": 0.01,
-                        "tooltip": "RelayVSR Flash 解码细节强度；0.5 与参考工作流一致。",
+                        "tooltip": (
+                            "Flash 解码在双三次放大之上叠加的模型细节比例：1.0 是完整模型输出，"
+                            "0 等于纯放大。调低只会更糊，画面偏噪时用 0.75~0.85。"
+                        ),
                     },
                 ),
                 "relay_lock_source_exposure": (
@@ -312,6 +310,46 @@ class MiniMaxH3EasyFinalHighResUpscale:
                     {
                         "default": True,
                         "tooltip": "把 RelayVSR 每帧亮度锁回处理前画面，避免整片超分后曝光漂移。",
+                    },
+                ),
+                "max_window_frames": (
+                    "INT",
+                    {
+                        "default": 362,
+                        "min": 39,
+                        "max": 1200,
+                        "step": 17,
+                        "tooltip": (
+                            "单个时间窗口的帧数上限。实际窗口还会按当前可用内存自动收紧，"
+                            "预算不够时打印实际帧数，片长再长也不会撑爆内存；362 帧约 15 秒。"
+                        ),
+                    },
+                ),
+                "window_memory_mb": (
+                    "INT",
+                    {
+                        "default": 0,
+                        "min": 0,
+                        "max": 16384,
+                        "step": 256,
+                        "tooltip": (
+                            "单个时间窗口允许占用的内存（MB）；0 = 按当前可用内存自动估算。"
+                            "H3 二采和 RelayVSR 放大共用这个预算，窗口越大接缝越少但越吃内存。"
+                        ),
+                    },
+                ),
+                "window_overlap_frames": (
+                    "INT",
+                    {
+                        "default": 30,
+                        "min": 0,
+                        "max": 120,
+                        "step": 2,
+                        "tooltip": (
+                            "相邻窗口共享的上下文帧数，每侧各占一半；默认 30 = 每侧 15 帧，"
+                            "正好覆盖 RelayVSR 每 15 帧一个关键帧的间隔。共享帧只用于上下文，"
+                            "不会混入成片；窗口太小时会自动缩小重叠。"
+                        ),
                     },
                 ),
             },
@@ -384,11 +422,11 @@ class MiniMaxH3EasyFinalHighResUpscale:
     ) -> list[tuple[int, int, int, int]]:
         """Return (decode start, decode end, kept start, kept end) per window."""
         total = max(1, int(total_frames))
-        window = max(39, int(max_frames or 362))
+        window = max(WINDOW_FRAMES_MIN, int(max_frames or 362))
         if total <= window:
             return [(0, total, 0, total)]
 
-        overlap = max(0, min(int(overlap_frames or 0), max(0, window - 39)))
+        overlap = max(0, min(int(overlap_frames or 0), max(0, window - WINDOW_FRAMES_MIN)))
         step = max(1, window - overlap)
         starts = [0]
         while starts[-1] + window < total:
@@ -756,6 +794,80 @@ class MiniMaxH3EasyFinalHighResUpscale:
         reporter.finish(True)
         return decoded
 
+    @staticmethod
+    def _window_output_extent(
+        video: Any,
+        *,
+        use_second_pass: bool,
+        upscale_mode: str,
+        upscale_scale: float,
+        target_width: int,
+        target_height: int,
+        relay_scale: int,
+    ) -> tuple[int, int]:
+        """Return the pixel size one processed window finally decodes to."""
+        width, height = (int(value) for value in video.get_dimensions())
+        if use_second_pass:
+            if str(upscale_mode) == base.PASS2_UPSCALE_MODE_TARGET:
+                width, height = int(target_width), int(target_height)
+            else:
+                width = int(base._align_canvas_dimension(width) * float(upscale_scale))
+                height = int(base._align_canvas_dimension(height) * float(upscale_scale))
+        if relay_scale > 1:
+            width *= relay_scale
+            height *= relay_scale
+        return width, height
+
+    @classmethod
+    def _window_frames_for_budget(
+        cls,
+        video: Any,
+        max_window_frames: int,
+        *,
+        window_memory_mb: int = 0,
+        use_second_pass: bool,
+        upscale_mode: str,
+        upscale_scale: float,
+        target_width: int,
+        target_height: int,
+        relay_scale: int,
+    ) -> int:
+        """Cap the window size so one window's frames fit the memory budget."""
+        limit = max(WINDOW_FRAMES_MIN, int(max_window_frames or 362))
+        budget = max(0, int(window_memory_mb)) * 1024 * 1024
+        if budget <= 0:
+            budget = int(comfy.system_memory.virtual_memory_available() * WINDOW_MEMORY_SHARE)
+        relay_scale = int(relay_scale or 1)
+        source_width, source_height = (int(value) for value in video.get_dimensions())
+        output_width, output_height = cls._window_output_extent(
+            video,
+            use_second_pass=use_second_pass,
+            upscale_mode=upscale_mode,
+            upscale_scale=upscale_scale,
+            target_width=target_width,
+            target_height=target_height,
+            relay_scale=relay_scale,
+        )
+        frame_bytes = (
+            source_width * source_height + output_width * output_height
+        ) * WINDOW_PIXEL_BYTES
+        budget_frames = budget // max(1, frame_bytes)
+        if budget_frames < WINDOW_FRAMES_MIN:
+            print(
+                f"[AICG3D Final HD] 警告：{WINDOW_FRAMES_MIN} 帧的最小窗口约需 "
+                f"{frame_bytes * WINDOW_FRAMES_MIN / (1024 ** 3):.1f}GB，"
+                f"超过可用 {budget // (1024 ** 2)}MB；仍按最小窗口处理，可能内存不足。"
+            )
+        allowed = max(WINDOW_FRAMES_MIN, budget_frames)
+        if allowed < limit:
+            print(
+                f"[AICG3D Final HD] 可用内存 {budget // (1024 ** 2)}MB，"
+                f"把窗口从 {limit} 帧收紧到 {allowed} 帧"
+                f"（{source_width}x{source_height} -> {output_width}x{output_height}）"
+            )
+            return allowed
+        return limit
+
     @classmethod
     def upscale_final_video(
         cls,
@@ -793,7 +905,8 @@ class MiniMaxH3EasyFinalHighResUpscale:
         repair_vae_tiling=True,
         lock_source_exposure=True,
         max_window_frames=362,
-        window_overlap_frames=24,
+        window_overlap_frames=30,
+        window_memory_mb=0,
         sample_preview=base.RENDER_PREVIEW_OFF,
         preview_interval=base.RENDER_PREVIEW_INTERVAL,
         cleanup_after_run=base.RENDER_CLEANUP_UNLOAD,
@@ -806,12 +919,12 @@ class MiniMaxH3EasyFinalHighResUpscale:
         sampler=None,
         sigmas=None,
     ):
-        if not isinstance(h3_bundle, base.MiniMaxH3Bundle):
-            raise ValueError("请把 MiniMax H3 Aicg 加载器的 h3_bundle 接到成片高清节点")
         if not hasattr(video, "get_components"):
             raise ValueError("成片高清节点需要连接最终合成的 VIDEO")
 
         use_second_pass = bool(second_pass)
+        if use_second_pass and not isinstance(h3_bundle, base.MiniMaxH3Bundle):
+            raise ValueError("请把 MiniMax H3 Aicg 加载器的 h3_bundle 接到成片高清节点")
         repair_engine = str(repair_engine or base.PASS2_REPAIR_OFF).strip()
         repair_active = repair_engine != base.PASS2_REPAIR_OFF
         use_relay_vsr = bool(relay_vsr_enabled)
@@ -830,7 +943,17 @@ class MiniMaxH3EasyFinalHighResUpscale:
             raise ValueError("最终合成视频没有可用帧")
         plans = cls._window_plan(
             total_frames,
-            int(max_window_frames),
+            cls._window_frames_for_budget(
+                video,
+                max_window_frames,
+                window_memory_mb=int(window_memory_mb),
+                use_second_pass=use_second_pass,
+                upscale_mode=upscale_mode,
+                upscale_scale=float(upscale_scale),
+                target_width=int(target_width),
+                target_height=int(target_height),
+                relay_scale=relay_vsr.relay_scale(relay_vsr_model),
+            ),
             int(window_overlap_frames),
         )
         temp_dir = tempfile.mkdtemp(
@@ -945,7 +1068,13 @@ class MiniMaxH3EasyFinalHighResUpscale:
                 )
                 if local_end <= local_start:
                     raise RuntimeError(f"成片第 {index} 个时间窗口的有效输出为空")
-                kept = working[local_start:local_end].contiguous()
+                kept_count = local_end - local_start
+                if local_start > 0:
+                    # 把保留帧搬回缓冲区开头，避免额外分配一份窗口大小的张量。
+                    # 源帧下标始终大于已写过的下标，逐帧正向搬移不会读到被覆盖的帧。
+                    for offset in range(kept_count):
+                        working[offset].copy_(working[local_start + offset])
+                kept = working[:kept_count]
                 processed_total += int(kept.shape[0])
                 output_height, output_width = int(kept.shape[1]), int(kept.shape[2])
                 window_path = os.path.join(temp_dir, f"window_{index:04d}.mp4")
@@ -999,7 +1128,8 @@ class MiniMaxH3EasyFinalHighResUpscale:
                 output_duration=float(total_frames) / max(1e-6, fps),
             )
             report = (
-                f"成片高清完成：{total_frames} 帧，{len(plans)} 个时间窗口；"
+                f"成片高清完成：{total_frames} 帧，{len(plans)} 个时间窗口，"
+                f"输出 {output_width}x{output_height}；"
                 f"H3 二采 {'开' if use_second_pass else '关'}；"
                 f"RelayVSR {'开' if use_relay_vsr else '关'}"
                 f"{f'（{relay_vsr_model} + {relay_vsr_vae}）' if use_relay_vsr else ''}；"
@@ -1042,10 +1172,200 @@ class MiniMaxH3EasyFinalHighResUpscale:
             base._release_render_resources(cleanup_after_run)
 
 
+class MiniMaxH3EasyRelayVSRUpscale(MiniMaxH3EasyFinalHighResUpscale):
+    """Windowed RelayVSR-only upscale for one finished video."""
+
+    CATEGORY = "AICG3D/H3 工作流"
+    FUNCTION = "relay_upscale"
+    OUTPUT_NODE = True
+    RETURN_TYPES = ("VIDEO", "STRING", "STRING")
+    RETURN_NAMES = ("video", "saved_file", "upscale_report")
+    DESCRIPTION = (
+        "只做 RelayVSR 视频放大：按内存预算把整条视频切成带重叠的时间窗口，"
+        "逐窗放大后拼接，再封装原始音轨。内存占用只跟窗口大小有关，与片长无关。"
+    )
+
+    @classmethod
+    def _decode_window(cls, video, start, count, fps):
+        """Decode a source-fps window without resampling it to the H3 frame rate."""
+        trimmed = None
+        if callable(getattr(video, "as_trimmed", None)):
+            trimmed = video.as_trimmed(
+                start_time=float(start) / max(1e-6, fps),
+                duration=float(count) / max(1e-6, fps),
+                strict_duration=False,
+            )
+        if trimmed is None:
+            frames, _audio, _source_fps = base._video_parts(video)
+            return base._normalize_video_frames(frames)[start:start + count].contiguous()
+
+        frames, _audio, _source_fps = base._video_parts(trimmed)
+        frames = base._normalize_video_frames(frames)
+        if frames.shape[0] < count:
+            # Keep every window exactly the planned length: a short decode would
+            # otherwise shift the kept middle of this and every later window.
+            print(
+                f"[AICG3D RelayVSR] 警告：窗口 {start}+{count} 只解出 {frames.shape[0]} 帧，"
+                "用末帧补齐；源视频时间戳可能不规整。"
+            )
+            frames = base._fit_video_frame_count(frames, count)
+        return frames[:count].contiguous()
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        model_default = relay_vsr.default_relay_model()
+        return {
+            "required": {
+                "video": (
+                    "VIDEO",
+                    {"tooltip": "要放大的整条视频，接 LoadVideo 或成片节点的 video 输出。"},
+                ),
+                "filename_prefix": (
+                    "STRING",
+                    {"default": "video/RelayVSR_Upscale"},
+                ),
+                "relay_vsr_model": (
+                    relay_vsr.relay_model_choices(),
+                    {
+                        "default": model_default,
+                        "tooltip": (
+                            "RelayVSR 放大模型，放在 models/diffusion_models/RelayVSR/。"
+                            "倍数写在权重里：选 x2 就是 2 倍，选 x4 就是 4 倍；"
+                            "Flash VAE 会自动跟到同倍数，不用手动配对。"
+                        ),
+                    },
+                ),
+                "relay_vsr_vae": (
+                    relay_vsr.relay_vae_choices(),
+                    {
+                        "default": relay_vsr.default_relay_vae(model_default),
+                        "tooltip": (
+                            "Flash 解码器，放在 models/vae/RelayVSR/。"
+                            "留空或在运行时与模型倍数不符时，会自动换成同倍数的那一个。"
+                        ),
+                    },
+                ),
+                "relay_vsr_detail": (
+                    "FLOAT",
+                    {
+                        "default": 1.0,
+                        "min": 0.0,
+                        "max": 1.0,
+                        "step": 0.01,
+                        "tooltip": (
+                            "Flash 解码在双三次放大之上叠加的模型细节比例：1.0 是完整模型输出，"
+                            "0 等于纯放大。调低只会更糊，画面偏噪时用 0.75~0.85。"
+                        ),
+                    },
+                ),
+                "lock_source_exposure": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": (
+                            "把每窗画面亮度锁回未放大的原片，减少窗口之间的曝光跳变。"
+                            "它会整体乘一个增益，强力压缩时会略微压掉对比度，画面发灰可关掉。"
+                        ),
+                    },
+                ),
+                "window_memory_mb": (
+                    "INT",
+                    {
+                        "default": 3072,
+                        "min": 512,
+                        "max": 16384,
+                        "step": 256,
+                        "tooltip": (
+                            "单个窗口允许占用的内存（MB），节点按它反推窗口帧数。"
+                            "窗口越大、模型关键帧越多，窗口接缝越少但越吃内存。"
+                            "1088p 片源 x2 后每帧约 100MB，720p 约 45MB。"
+                        ),
+                    },
+                ),
+                "window_overlap_frames": (
+                    "INT",
+                    {
+                        "default": 30,
+                        "min": 0,
+                        "max": 120,
+                        "step": 2,
+                        "tooltip": (
+                            "相邻窗口共享的上下文帧数，每侧各占一半；默认 30 = 每侧 15 帧，"
+                            "正好覆盖 RelayVSR 每 15 帧一个关键帧的间隔，接缝两侧的保留帧"
+                            "都落在有关键帧上下文的区间。共享帧只用于上下文，不会混入成片；"
+                            "窗口太小时会自动缩小重叠。"
+                        ),
+                    },
+                ),
+                "release_before_run": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": "开始前先卸载其它模型、回收内存，给分窗放大让出空间。",
+                    },
+                ),
+                "cleanup_after_run": (
+                    list(base.RENDER_CLEANUP_CHOICES),
+                    {
+                        "default": base.RENDER_CLEANUP_UNLOAD,
+                        "tooltip": "结束后释放显存与内存的策略。",
+                    },
+                ),
+            }
+        }
+
+    def relay_upscale(
+        self,
+        video,
+        filename_prefix="video/RelayVSR_Upscale",
+        relay_vsr_model="",
+        relay_vsr_vae="",
+        relay_vsr_detail=1.0,
+        lock_source_exposure=True,
+        window_memory_mb=3072,
+        window_overlap_frames=30,
+        release_before_run=True,
+        cleanup_after_run=base.RENDER_CLEANUP_UNLOAD,
+    ):
+        if video is None or not hasattr(video, "get_components"):
+            raise ValueError("RelayVSR 分窗放大需要连接 VIDEO")
+        if release_before_run:
+            comfy.model_management.unload_all_models()
+            comfy.model_management.soft_empty_cache(force=True)
+            gc.collect()
+
+        width, height = (int(value) for value in video.get_dimensions())
+        scale = relay_vsr.relay_scale(relay_vsr_model) or 2
+        print(
+            f"[AICG3D RelayVSR] 分窗放大：{relay_vsr_model} -> 输出 {width * scale}x{height * scale}，"
+            f"细节强度 {float(relay_vsr_detail):.2f}。"
+        )
+
+        return super().upscale_final_video(
+            video=video,
+            h3_bundle=None,
+            filename_prefix=filename_prefix,
+            second_pass=False,
+            repair_engine=base.PASS2_REPAIR_OFF,
+            lock_source_exposure=False,
+            relay_vsr_enabled=True,
+            relay_vsr_model=relay_vsr_model,
+            relay_vsr_vae=relay_vsr_vae,
+            relay_vsr_detail=float(relay_vsr_detail),
+            relay_lock_source_exposure=bool(lock_source_exposure),
+            window_memory_mb=int(window_memory_mb),
+            max_window_frames=int(video.get_frame_count() or 0),
+            window_overlap_frames=int(window_overlap_frames),
+            cleanup_after_run=cleanup_after_run,
+        )
+
+
 NODE_CLASS_MAPPINGS = {
     "MiniMaxH3EasyFinalHighResUpscale": MiniMaxH3EasyFinalHighResUpscale,
+    "MiniMaxH3EasyRelayVSRUpscale": MiniMaxH3EasyRelayVSRUpscale,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxH3EasyFinalHighResUpscale": "AICG3D H3 成片高清二采放大（旧版兼容）",
+    "MiniMaxH3EasyRelayVSRUpscale": "AICG3D RelayVSR 分窗视频放大",
 }

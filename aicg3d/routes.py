@@ -1,6 +1,7 @@
 # Copyright (C) 2026 AICG3D
 # SPDX-License-Identifier: GPL-3.0-or-later
 # 本模块为新增代码（整合三个来源插件）
+# Modified by badwoo on 2026-11-18 for comfyui-AICG3D-enhance; see README.md.
 
 # -*- coding: utf-8 -*-
 """AICG3D 前端接口。
@@ -635,9 +636,31 @@ def register_routes() -> bool:
     try:
         from server import PromptServer
 
-        routes = PromptServer.instance.routes
+        server_instance = PromptServer.instance
+        routes = server_instance.routes
     except Exception:
         return False
+
+    # Windows 的 Proactor 传输在浏览器已经断开之后关 socket 仍会抛
+    # ConnectionResetError。浏览器换 <video> 地址、中止请求、关标签页都算
+    # 正常断连，但 asyncio 会把它当成未处理异常按 ERROR 打印整段 traceback。
+    # 只压掉「断开连接时抛 ConnectionResetError」这一种，其他异常原样上报。
+    loop = server_instance.loop
+    if loop is not None:
+        previous_handler = loop.get_exception_handler()
+
+        def _quiet_client_disconnect(_loop, context):
+            if (
+                isinstance(context.get("exception"), (ConnectionResetError, ConnectionAbortedError))
+                and "_call_connection_lost" in str(context.get("message") or "")
+            ):
+                return
+            if previous_handler is not None:
+                previous_handler(_loop, context)
+            else:
+                _loop.default_exception_handler(context)
+
+        loop.set_exception_handler(_quiet_client_disconnect)
 
     @routes.get("/aicg3d/api/meta")
     async def aicg3d_meta(_request):

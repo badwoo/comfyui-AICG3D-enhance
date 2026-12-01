@@ -3,6 +3,7 @@
 #
 # 本模块源自 ComfyUI-MiniMaxH3-Easy (MIT License)
 # 原始来源: https://github.com/nkxx188/ComfyUI-MiniMaxH3-Easy
+# Modified by badwoo on 2026-11-19 for comfyui-AICG3D-enhance; see README.md.
 
 """A compact MiniMax H3 entry point for ComfyUI.
 
@@ -13628,6 +13629,27 @@ def _ensure_sequence_segment_output_directory(raw_directory: Any = "") -> str:
     return directory
 
 
+def _sequence_segment_view_payload(persistent_path: str) -> dict[str, Any] | None:
+    """把 output 里的分段文件翻译成 /view 认的引用；目录不在 output 树内就没有。"""
+    if not persistent_path:
+        return None
+    output_root = os.path.realpath(folder_paths.get_output_directory())
+    target = os.path.realpath(os.path.abspath(str(persistent_path)))
+    try:
+        inside = os.path.commonpath((output_root, target)) == output_root
+    except ValueError:
+        # 不同盘符时 commonpath 直接报错，当作树外处理。
+        inside = False
+    if not inside:
+        return None
+    subfolder = os.path.dirname(os.path.relpath(target, output_root)).replace("\\", "/")
+    return {
+        "filename": os.path.basename(target),
+        "subfolder": "" if subfolder == "." else subfolder,
+        "type": "output",
+    }
+
+
 _SEQUENCE_SEGMENT_FILES_LOCK = threading.RLock()
 _SEQUENCE_SEGMENT_FILES: dict[tuple[str, str], OrderedDict[int, str]] = {}
 _SEQUENCE_CLEANUP_TOKENS: OrderedDict[str, list[str]] = OrderedDict()
@@ -15305,7 +15327,7 @@ class MiniMaxH3EasySequenceSegment:
     FUNCTION = "sample_segment"
     RETURN_TYPES = (SEQUENCE_SEGMENT_TYPE,)
     RETURN_NAMES = ("segment",)
-    # 允许“抽卡时段”把这一个段落作为本次执行的目标；普通完整运行时它仍会
+    # 允许「抽卡此段」把这一个段落作为本次执行的目标；普通完整运行时它仍会
     # 作为最终合成节点的依赖被正常调度。
     OUTPUT_NODE = True
     DESCRIPTION = (
@@ -15504,6 +15526,9 @@ class MiniMaxH3EasySequenceSegment:
             raise
         preview["persistent_path"] = persistent_path
         preview["segment_directory"] = directory
+        # 分段文件留在 output 里，能被 /view 直接服务；重开工作流时前端靠这个字段
+        # 把已经跑好的段落重新挂回预览卡片，不用等这一轮重新生成。
+        preview["persistent_view"] = _sequence_segment_view_payload(persistent_path)
         return preview, persistent_path
 
     @classmethod
@@ -15590,12 +15615,12 @@ class MiniMaxH3EasySequenceSegment:
         use_cached_previous = draw_previous_from_cache is True or str(draw_previous_from_cache).strip().lower() in {"1", "true", "yes", "on"}
         if use_cached_previous and previous_segment is not None:
             if previous_segment != "__aicg3d_cached_previous__":
-                raise ValueError("单段抽卡的上一段缓存标记不正确，请重新点击当前段落的“抽卡时段”")
+                raise ValueError("单段抽卡的上一段缓存标记不正确，请重新点击当前段落的“抽卡此段”")
             previous_index = int(draw_previous_index or 0)
             previous_chain_key = str(draw_previous_chain_key or "").strip()
             previous_node_id = str(draw_previous_node_id or "").strip()
             if (previous_index <= 0 and not previous_node_id) or not previous_chain_key:
-                raise ValueError("单段抽卡缺少上一段缓存索引，请重新点击当前段落的“抽卡时段”")
+                raise ValueError("单段抽卡缺少上一段缓存索引，请重新点击当前段落的“抽卡此段”")
             previous_scope = _sequence_runtime_scope(
                 extra_pnginfo, draw_previous_scope or sequence_scope
             )

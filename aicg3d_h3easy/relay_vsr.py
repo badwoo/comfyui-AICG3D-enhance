@@ -1,5 +1,6 @@
 # Copyright (C) 2026 AICG3D
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Modified by badwoo on 2026-11-23 for comfyui-AICG3D-enhance; see README.md.
 
 """RelayVSR integration shared by AICG3D render and final-upscale nodes.
 
@@ -62,29 +63,36 @@ def relay_scale(value: Any) -> int | None:
     return int(matches[-1])
 
 
+def relay_model_for_scale(scale: int) -> str | None:
+    """Return the preferred RelayVSR model of one scale, or None when absent.
+
+    RelayVSR takes its factor from the checkpoint, so callers must pick a model
+    and a Flash VAE of the same factor. The 2x LightX2V pair is the one trained
+    for the step after video generation, so it wins over a plain 2x file.
+    """
+    matching = [name for name in relay_model_choices() if relay_scale(name) == int(scale)]
+    for name in matching:
+        if "lightx2v" in str(name).replace("\\", "/").lower():
+            return name
+    return matching[0] if matching else None
+
+
+def relay_vae_for_scale(scale: int) -> str | None:
+    matching = [name for name in relay_vae_choices() if relay_scale(name) == int(scale)]
+    return matching[0] if matching else None
+
+
 def default_relay_model() -> str:
-    choices = relay_model_choices()
-    for name in choices:
-        compact = str(name).replace("\\", "/").lower()
-        if relay_scale(name) == 2 and "lightx2v" in compact:
-            return name
-    for name in choices:
-        if relay_scale(name) == 2:
-            return name
-    return choices[0]
+    return relay_model_for_scale(2) or relay_model_choices()[0]
 
 
 def default_relay_vae(model_name: Any) -> str:
-    choices = relay_vae_choices()
     wanted = relay_scale(model_name)
     if wanted is not None:
-        for name in choices:
-            if relay_scale(name) == wanted:
-                return name
-    for name in choices:
-        if relay_scale(name) == 2:
-            return name
-    return choices[0]
+        matched = relay_vae_for_scale(wanted)
+        if matched is not None:
+            return matched
+    return relay_vae_for_scale(2) or relay_vae_choices()[0]
 
 
 def _require_choice(value: Any, choices: Iterable[str], label: str) -> str:
@@ -241,10 +249,21 @@ class RelayVSRRunner:
         )
         model_scale = relay_scale(self.model_name)
         vae_scale = relay_scale(self.vae_name)
-        if model_scale is not None and vae_scale is not None and model_scale != vae_scale:
-            raise ValueError(
-                f"RelayVSR 模型是 x{model_scale}，VAE 是 x{vae_scale}；两者必须使用相同倍数。"
+        if model_scale is not None and vae_scale != model_scale:
+            # The factor lives in the checkpoint and mixing pairs cannot decode, so
+            # follow the model instead of failing: switching model is one dropdown.
+            matched = relay_vae_for_scale(model_scale)
+            if matched is None:
+                raise ValueError(
+                    f"{self.model_name} 是 x{model_scale} 模型，但没有找到 x{model_scale} 的 Flash VAE。"
+                    f"{RELAY_MODEL_REQUIRED_HINT}"
+                )
+            print(
+                f"[AICG3D RelayVSR] {self.vae_name} 与 x{model_scale} 模型不匹配，"
+                f"改用 {matched}"
             )
+            self.vae_name = matched
+            vae_scale = model_scale
 
         self.detail = max(0.0, min(1.0, float(detail)))
         self.lock_source_exposure = bool(lock_source_exposure)

@@ -1,22 +1,23 @@
 [project]
 name = "aicg3d-h3-suite"
-description = "AICG3D 短剧工作台：面向 MiniMax H3 的无限时长视频、智能分段、独立素材库与无缝合成 ComfyUI 工作流。"
+description = "AICG3D 短剧工作台（增强分支）：新增 RelayVSR 分窗视频放大、分段抽卡接续与预览持久化。"
 readme = "README.md"
-keywords = ["AICG3D", "短剧工作台", "MiniMax H3", "ComfyUI", "无限时长视频", "无限长视频", "无限分段生视频", "AI 短剧", "AI video", "infinite video", "storyboard", "DMAD", "四步加速", "角色音色"]
-version = "1.1.31"
+keywords = ["AICG3D", "短剧工作台", "MiniMax H3", "ComfyUI", "RelayVSR", "无限时长视频", "无限长视频", "无限分段生视频", "AI 短剧", "AI video", "infinite video", "storyboard", "DMAD", "四步加速", "角色音色"]
+version = "1.1.32"
 license = {file = "LICENSE"}
 # 根包保持零强制依赖。ComfyUI 本体已提供运行核心，扩展功能按需安装。
 dependencies = []
 
 [project.urls]
-Repository = "https://github.com/JGRFW/comfyui-AICG3D"
-Documentation = "https://github.com/JGRFW/comfyui-AICG3D#readme"
-"Bug Tracker" = "https://github.com/JGRFW/comfyui-AICG3D/issues"
+Repository = "https://github.com/badwoo/comfyui-AICG3D-enhance"
+Documentation = "https://github.com/badwoo/comfyui-AICG3D-enhance#readme"
+"Bug Tracker" = "https://github.com/badwoo/comfyui-AICG3D-enhance/issues"
+Upstream = "https://github.com/JGRFW/comfyui-AICG3D"
 
 [tool.comfy]
-PublisherId = "aicg3d"
-DisplayName = "AICG3D 短剧工作台 - MiniMax H3 无限视频"
-Icon = "https://raw.githubusercontent.com/JGRFW/comfyui-AICG3D/main/assets/aicg3d-icon.svg"
+PublisherId = "badwoo"
+DisplayName = "AICG3D 短剧工作台 - MiniMax H3 无限视频（增强分支）"
+Icon = "https://raw.githubusercontent.com/badwoo/comfyui-AICG3D-enhance/main/assets/aicg3d-icon.svg"
 
 [project.license-files]
 include = ["LICENSE", "THIRD_PARTY_NOTICES.md", "third_party/*.txt"]
